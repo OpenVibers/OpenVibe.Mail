@@ -23,8 +23,9 @@ async function startNetwork() {
     let issuer = null;
     let nextUserId = 1;
 
-    function addUser(username, { role = 'user', ageDays = 90, emailVerified = true, verifiedEmails = [] } = {}) {
-        const u = { id: nextUserId++, subject: ids.newId('user'), username, role };
+    // isOwner: Network's real owner token carries role 'admin' and is_owner: true (12-05); it never issues role 'owner'.
+    function addUser(username, { role = 'user', ageDays = 90, emailVerified = true, verifiedEmails = [], isOwner = false } = {}) {
+        const u = { id: nextUserId++, subject: ids.newId('user'), username, role, isOwner };
         st.users.set(u.id, u);
         st.trust.set(u.subject, { kind: 'account', account_age_hours: ageDays * 24, account_age_days: ageDays, email_verified: emailVerified, verified: ageDays >= 30 });
         st.verifiedEmails.set(u.subject, new Set(verifiedEmails.map((email) => email.toLowerCase())));
@@ -37,6 +38,7 @@ async function startNetwork() {
             iss: issuer, sub: u.id, subject_id: u.subject, username: u.username, role: u.role,
             aud: [aud], iat: now, exp: now + ttl,
         };
+        if (u.isOwner) claims.is_owner = true;
         if (typ) claims.typ = typ;
         if (purpose) claims.purpose = purpose;
         return signJwt(claims, privatePem);
