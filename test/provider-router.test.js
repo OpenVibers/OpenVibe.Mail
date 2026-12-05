@@ -26,6 +26,22 @@ test('outbound provider settings are hidden from non-owners and secrets are writ
     assert.equal((await s.del('/api/v1/admin/mail/providers/smtp_primary', { as: owner })).status, 204);
 });
 
+test('the owner as Network really signs them (role admin, is_owner) reaches the provider settings; an admin does not (12-05)', async (t) => {
+    const s = await boot({ env: { MAIL_PROVIDER_KEK: 'test-only-key' } });
+    t.after(() => s.close());
+    const owner = s.network.addUser('alex', { role: 'admin', isOwner: true });
+    const admin = s.network.addUser('staffer', { role: 'admin' });
+    assert.equal((await s.get('/api/v1/admin/mail/providers', { as: admin })).status, 404, 'an admin who is not the owner sees nothing');
+    const listed = await s.get('/api/v1/admin/mail/providers', { as: owner });
+    assert.equal(listed.status, 200, listed.text);
+    const saved = await s.put('/api/v1/admin/mail/providers/resend', { as: owner, json: {
+        adapter: 'resend', name: 'Resend', password: 're_test_only', enabled: true, free_daily: 100, free_monthly: 3000, monthly_budget: 1,
+    } });
+    assert.equal(saved.status, 200, saved.text);
+    assert.equal(saved.body.provider.adapter, 'resend');
+    assert.equal(saved.body.provider.has_credential, true);
+});
+
 test('router spreads free sends across providers and respects monthly budget', async (t) => {
     const s = await boot({ env: { MAIL_PROVIDER_KEK: 'test-only-key', MAIL_OUTBOUND: 'on' } });
     t.after(() => s.close());

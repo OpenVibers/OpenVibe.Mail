@@ -52,7 +52,11 @@ function decodePayload(token) {
     try { return JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')); } catch { return null; }
 }
 
+// The platform owner: Network marks them with is_owner (their role stays 'admin'). Mail's owner-only routes (the outbound
+// provider settings, spam thresholds, provider domains) checked role === 'owner', a role Network never issues, so they
+// answered 404 to the owner too (12-05: Resend could not be added).
 function roleClaim(claims) {
+    if (claims && claims.is_owner === true) return 'owner';
     return typeof claims.role === 'string' && claims.role ? claims.role.slice(0, 32) : 'user';
 }
 
