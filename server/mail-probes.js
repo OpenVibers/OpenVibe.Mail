@@ -37,7 +37,7 @@ async function json(fetchImpl, url, headers) {
 
 const basic = (user, password) => `Basic ${Buffer.from(`${user}:${password}`).toString('base64')}`;
 
-const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+const plural = (count, one, many) => (count === 1 ? one : many);   // "many" carries its own number
 
 const PROBES = {
     /** Amazon SES: the identities the key may send from (the same signed request the sender makes). */
