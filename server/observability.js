@@ -7,37 +7,26 @@
  * can the database answer, and can the mail server answer — and refuses when either cannot, so a half-up service
  * does not take traffic.
  */
+// Readiness in openvibe-shared/ready's shape (12-05: the status page counted the ad-hoc {status:'ok'} as degraded, since no
+// check could be verified): the database and the mail server are named checks; the database's pool and the domain count
+// stay in the answer as details.
 function createServiceReadiness({ db, config, stalwart, version = null }) {
-    async function handler(req, res) {
-        const detail = { service: 'mail', version };
-        let ok = true;
-
-        try {
-            const ready = await db.ready();
-            detail.database = ready.ok ? ready.detail : { error: ready.error };
-            if (!ready.ok) ok = false;
-        } catch (err) {
-            detail.database = { error: err && err.message };
-            ok = false;
-        }
-
-        if (stalwart) {
-            try {
-                const domains = await stalwart.listDomains();
-                detail.mail_server = { ok: true, domains: domains.length };
-            } catch (err) {
-                detail.mail_server = { ok: false, error: err && err.message ? String(err.message).slice(0, 120) : 'unreachable' };
-                ok = false;
-            }
-        }
-
-        if (config && config.events) detail.events = config.events.url ? 'configured' : 'off';
-
-        res.status(ok ? 200 : 503).json({ status: ok ? 'ok' : 'not_ready', ...detail });
-        return null;
-    }
-
-    return { handler };
+    const { createReadiness, skip } = require('openvibe-shared/ready');
+    let domains = null;
+    let pool = null;
+    return createReadiness({
+        service: 'mail',
+        checks: [
+            { name: 'db', required: true, check: async () => { const r = await db.ready(); if (r.ok) pool = r.detail; return r.ok || r.error || 'the database did not answer'; } },
+            { name: 'mail_server', required: true, cacheMs: 15000, check: async () => {
+                if (!stalwart) return skip('mail server not configured');
+                domains = (await stalwart.listDomains()).length;
+                return true;
+            } },
+            { name: 'events', required: false, check: () => (config && config.events && config.events.url ? true : skip('events off')) },
+        ],
+        details: () => ({ version, database: pool, mail_server: domains == null ? null : { domains } }),
+    });
 }
 
 module.exports = { createServiceReadiness };
