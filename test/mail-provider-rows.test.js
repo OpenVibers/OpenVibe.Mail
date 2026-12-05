@@ -133,6 +133,7 @@ test('a provider test reads the provider once and never sends', async () => {
     const answer = await settings.test(SENDING_NAMESPACE, 'resend_api_key');
     assert.strictEqual(answer.ok, true, answer.message);
     assert.ok(/Resend answered/.test(answer.message), 'the answer says what Resend said');
+    assert.ok(!/\b1 one\b/.test(answer.message), `one thing reads "one domain", never "1 one domain": ${answer.message}`);
     assert.ok(!answer.message.includes('re_sentinel'), 'the key is not in the answer');
     const reads = calls.filter((call) => call.matched);
     assert.strictEqual(reads.length, 1, 'one read, no more');
