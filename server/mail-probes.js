@@ -56,9 +56,18 @@ const PROBES = {
         return { ok: true, detail: `Postmark answered: the token holds ${plural(list.length, 'one sender signature', `${list.length} sender signatures`)}.` };
     },
 
-    /** Resend: the domains the key may send from. */
+    /** Resend: the domains the key may send from. A send-only key (the safer kind Resend offers) may not list domains:
+     *  Resend's refusal names it, which proves the key is real (12-06: the owner's send-only key showed "failed"). */
     async resend(creds, { fetchImpl }) {
-        const data = await json(fetchImpl, 'https://api.resend.com/domains', { authorization: `Bearer ${creds.apiKey}` });
+        let data;
+        try {
+            data = await json(fetchImpl, 'https://api.resend.com/domains', { authorization: `Bearer ${creds.apiKey}` });
+        } catch (err) {
+            if (/restricted to only send/i.test(String(err && err.message))) {
+                return { ok: true, detail: 'Resend answered: a send-only key (the safer kind). It cannot list domains, so their check is skipped.' };
+            }
+            throw err;
+        }
         const list = Array.isArray(data.data) ? data.data : [];
         return { ok: true, detail: `Resend answered: the key holds ${plural(list.length, 'one domain', `${list.length} domains`)}.` };
     },

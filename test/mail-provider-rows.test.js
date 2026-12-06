@@ -227,6 +227,16 @@ test('a provider that refuses answers in one line, with the key cut out', async 
     assert.ok(answer.message.length < 300, 'the answer is one line');
 });
 
+test('a send-only Resend key passes: Resend\'s refusal to list domains proves the key is real', async () => {
+    const answers = { ...RECORDED, 'https://api.resend.com/domains': { status: 401, body: { statusCode: 401, message: 'This API key is restricted to only send emails', name: 'restricted_api_key' } } };
+    const { settings, set } = await makeSettings({ answers });
+    await set('sending', {}, { resend_api_key: 're_sentinel' });
+    const answer = await settings.test(SENDING_NAMESPACE, 'resend_api_key');
+    assert.strictEqual(answer.ok, true, answer.message);
+    assert.ok(/send-only/.test(answer.message), answer.message);
+    assert.ok(!answer.message.includes('re_sentinel'), 'the key is not in the answer');
+});
+
 test('a provider without its key says which key to paste first', async () => {
     const { settings } = await makeSettings();
     const answer = await settings.test(SENDING_NAMESPACE, 'postmark_server_token');
