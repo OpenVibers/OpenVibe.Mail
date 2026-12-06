@@ -228,5 +228,5 @@ Stalwart.
 <!-- versions:start -->
 - openvibe-contracts: v0.454.0
 - openvibe-sdk: v0.193.0
-- openvibe-shared: v4.360.0
+- openvibe-shared: v4.366.1
 <!-- versions:end -->
