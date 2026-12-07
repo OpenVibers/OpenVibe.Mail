@@ -255,6 +255,7 @@ test('the DNS check reads the records live and names the missing one with its ex
             '_domainkey.example.com': [],
         }[host] || []),
         mx: async () => [],
+        cname: async () => [],
     };
     const { settings, set } = await makeSettings({ lookups });
     await set('sending', {}, { resend_api_key: 're_sentinel' });
@@ -280,6 +281,7 @@ test('the DNS check says so when every record is there', async () => {
             '_domainkey.example.com': ['v=DKIM1; k=rsa; p=abc'],
         }[host] || []),
         mx: async () => [{ exchange: 'mx1.openvibe.email', priority: 10 }],
+        cname: async () => [],
     };
     const { settings, set } = await makeSettings({ lookups });
     await set('dns', { dns_check_domain: 'example.com' });
@@ -297,9 +299,10 @@ test('a domain at Amazon SES: SPF is read where its bounces come from, and DKIM 
         'example.com': ['v=spf1 -all'],   // nothing sends as the bare domain: right, and no reason to fail
         'bounce.example.com': ['v=spf1 include:amazonses.com ~all'],
         '_dmarc.example.com': ['v=DMARC1; p=reject; adkim=s; aspf=s'],
-        ...Object.fromEntries(tokens.map((token) => [`${token}._domainkey.example.com`, ['p=MIGfMA0GCSq']])),
+        'aaa111._domainkey.example.com': ['p=MIGfMA0GCSq'], 'bbb222._domainkey.example.com': [''], 'ccc333._domainkey.example.com': [''],   // Amazon's answer: one key in use, two empty
     };
-    const { settings, set } = await makeSettings({ answers, lookups: { txt: async (host) => records[host] || [], mx: async () => [] } });
+    const cnames = Object.fromEntries(tokens.map((token) => [`${token}._domainkey.example.com`, [`${token}.dkim.amazonses.com`]]));
+    const { settings, set } = await makeSettings({ answers, lookups: { txt: async (host) => records[host] || [], mx: async () => [], cname: async (host) => cnames[host] || [] } });
     await set('sending', { ses_region: 'us-east-2' }, { ses_access_key_id: 'AKIA-sentinel', ses_secret_access_key: 'wJalr-sentinel' });
     await set('dns', { dns_check_domain: 'example.com' });
     const good = await settings.test(DNS_NAMESPACE, 'dns_check_domain');
@@ -307,7 +310,7 @@ test('a domain at Amazon SES: SPF is read where its bounces come from, and DKIM 
     assert.ok(good.lines.some((line) => line.name === 'SPF' && line.detail.includes('bounce.example.com')));
     assert.strictEqual(good.lines.filter((line) => line.name === 'DKIM' && line.state === 'ok').length, 3);
 
-    delete records['bbb222._domainkey.example.com'];
+    cnames['bbb222._domainkey.example.com'] = ['somewhere.else.example'];
     delete records['bounce.example.com'];
     const bad = await settings.test(DNS_NAMESPACE, 'dns_check_domain');
     assert.strictEqual(bad.ok, false);
