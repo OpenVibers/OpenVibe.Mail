@@ -65,7 +65,7 @@ const SENDING_PROVIDERS = [
         unlocks: 'Lets OpenVibe.Mail send your mail through Resend. The key is kept in the vault and the test asks Resend for your domains, so you can see it works; sending itself is the next step.',
         get_it_at: 'https://resend.com/api-keys',
         get_it_how: 'Open the API keys page, click Create API key, and copy the key it shows. The key may send mail only, which is all Mail needs.',
-        spfInclude: 'sendgrid.net',
+        spfInclude: 'amazonses.com',   // Resend sends through Amazon SES
         keys: [
             { name: 'resend_api_key', local: 'apiKey', title: 'Resend API key', secret: true, required: true, example: 're_…',
                 words: 'The key Resend gives an account. Mail keeps it in the vault and uses it to send and to list your domains; without it Resend cannot be used.' },

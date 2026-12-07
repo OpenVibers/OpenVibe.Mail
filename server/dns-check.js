@@ -30,10 +30,11 @@ const line = (name, state, detail, add = null) => ({ name, state, detail, add })
  *                only reported, not asked for
  *   spfValue     the exact SPF record to add (null: only the provider knows it)
  *   spfIncludes  the includes the SPF record must name (the provider's own include)
+ *   spfDomain    where SPF is read: the domain bounces come from (a custom MAIL FROM), when it is not the domain itself
  *   dkimRecords  the DKIM records stored for the domain: [{ type, name, value }]
  *   dmarcValue   the exact DMARC record to add
  */
-async function checkDomain({ domain, mxHosts = [], spfValue = null, spfIncludes = [], dkimRecords = [], dmarcValue = null, lookupMx = (host) => dns.resolveMx(host), lookupTxt = (host) => dns.resolveTxt(host) } = {}) {
+async function checkDomain({ domain, mxHosts = [], spfValue = null, spfIncludes = [], spfDomain = null, dkimRecords = [], dmarcValue = null, lookupMx = (host) => dns.resolveMx(host), lookupTxt = (host) => dns.resolveTxt(host) } = {}) {
     const name = String(domain || '').trim().toLowerCase().replace(/\.$/, '');
     if (!name) return { ok: false, lines: [line('domain', 'missing', 'Name the domain to check first.')], message: 'Name the domain to check first.' };
 
@@ -54,21 +55,24 @@ async function checkDomain({ domain, mxHosts = [], spfValue = null, spfIncludes 
     }
 
     // SPF: what the domain says about its sending servers.
-    const txt = await TXT(name, lookupTxt);
+    const spfName = String(spfDomain || name).toLowerCase().replace(/\.$/, '');
+    const txt = await TXT(spfName, lookupTxt);
     const spf = txt.find((value) => /^v=spf1(?:\s|$)/i.test(value));
     const wanted = (spfIncludes || []).filter(Boolean);
     const notNamed = wanted.filter((include) => !spf || !spf.includes(`include:${include}`));
-    if (spf && !notNamed.length) lines.push(line('SPF', 'ok', `SPF ok: ${spf}`));
-    else if (spf && notNamed.length) lines.push(line('SPF', 'missing', `SPF does not name ${notNamed.join(', ')}`, { type: 'TXT', name, value: spfValue || `v=spf1 ${wanted.map((include) => `include:${include}`).join(' ')} -all` }));
-    else if (spfValue) lines.push(line('SPF', 'missing', 'SPF is missing', { type: 'TXT', name, value: spfValue }));
-    else lines.push(line('SPF', 'missing', 'SPF is missing: your mail provider shows the exact record to add', { type: 'TXT', name, value: 'v=spf1 include:<your provider\'s include> -all' }));
+    if (spf && !notNamed.length) lines.push(line('SPF', 'ok', `SPF ok${spfName === name ? '' : ` (${spfName})`}: ${spf}`));
+    else if (spf && notNamed.length) lines.push(line('SPF', 'missing', `SPF does not name ${notNamed.join(', ')}`, { type: 'TXT', name: spfName, value: spfValue || `v=spf1 ${wanted.map((include) => `include:${include}`).join(' ')} -all` }));
+    else if (spfValue) lines.push(line('SPF', 'missing', 'SPF is missing', { type: 'TXT', name: spfName, value: spfValue }));
+    else lines.push(line('SPF', 'missing', 'SPF is missing: your mail provider shows the exact record to add', { type: 'TXT', name: spfName, value: 'v=spf1 include:<your provider\'s include> -all' }));
 
     // DKIM: the records stored for this domain, else the provider's own record.
     const records = (dkimRecords || []).filter((record) => record && record.name && record.value);
     if (records.length) {
         for (const record of records) {
             const found = await TXT(record.name, lookupTxt);
-            const there = found.some((value) => value.replace(/\s+/g, '') === String(record.value).replace(/\s+/g, ''))
+            // A CNAME is followed to the provider's own key: any key there is the one the provider publishes.
+            const there = (record.type === 'CNAME' && found.some((value) => /(?:^|;)\s*p=[A-Za-z0-9+/]/.test(value)))
+                || found.some((value) => value.replace(/\s+/g, '') === String(record.value).replace(/\s+/g, ''))
                 || found.some((value) => value.includes(String(record.value).split(' ')[0]));
             lines.push(there
                 ? line('DKIM', 'ok', `DKIM ok: ${record.name}`)

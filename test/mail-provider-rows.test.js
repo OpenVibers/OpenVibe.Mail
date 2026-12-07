@@ -33,7 +33,7 @@ const RECORDED = {
     'https://api.brevo.com/v3/account': { body: { email: 'owner@openvibe.email', plan: 'starter' } },
     'https://api.cloudflare.com/client/v4/zones': { body: { success: true, result: [{ id: 'zone_1', name: 'openvibe.email' }] } },
     'https://api.cloudflare.com/client/v4/zones/zone_1/email/routing/rules': { body: { success: true, result: [{ id: 'rule_1', name: 'to the inbox', enabled: true }] } },
-    'https://email.eu-west-1.amazonaws.com/v2/email/identities': { body: { Identities: [{ IdentityType: 'DOMAIN', Identity: 'openvibe.email' }] } },
+    'https://email.eu-west-1.amazonaws.com/v2/email/identities': { body: { EmailIdentities: [{ IdentityType: 'DOMAIN', IdentityName: 'openvibe.email', SendingEnabled: true, VerificationStatus: 'SUCCESS' }] } },
 };
 
 /** A fetch that answers with the recorded answers and refuses anything else. */
@@ -261,7 +261,7 @@ test('the DNS check reads the records live and names the missing one with its ex
     await set('dns', { dns_check_domain: 'example.com' });
     const answer = await settings.test(DNS_NAMESPACE, 'dns_check_domain');
     assert.strictEqual(answer.ok, false, 'something is missing');
-    assert.ok(answer.message.includes('v=spf1 include:sendgrid.net -all'), 'the SPF record to add is named with its exact value');
+    assert.ok(answer.message.includes('v=spf1 include:amazonses.com -all'), 'the SPF record to add is named with its exact value');
     assert.ok(answer.message.includes('_dmarc.example.com'), 'the DMARC record to add is named');
     assert.ok(answer.message.includes('v=DMARC1; p=none; rua=mailto:dmarc@example.com'), 'the DMARC value to add is exact');
     assert.ok(answer.message.includes('DKIM'), 'the DKIM record is named too');
@@ -286,6 +286,34 @@ test('the DNS check says so when every record is there', async () => {
     const answer = await settings.test(DNS_NAMESPACE, 'dns_check_domain');
     assert.strictEqual(answer.ok, true, answer.message);
     assert.ok(/SPF ok/.test(answer.message), answer.message);
+});
+
+test('a domain at Amazon SES: SPF is read where its bounces come from, and DKIM is its three records', async () => {
+    const tokens = ['aaa111', 'bbb222', 'ccc333'];
+    const answers = { 'https://email.us-east-2.amazonaws.com/v2/email/identities/example.com': { body: {
+        IdentityType: 'DOMAIN', VerifiedForSendingStatus: true, DkimAttributes: { SigningEnabled: true, Status: 'SUCCESS', Tokens: tokens },
+        MailFromAttributes: { MailFromDomain: 'bounce.example.com', MailFromDomainStatus: 'SUCCESS' } } } };
+    const records = {
+        'example.com': ['v=spf1 -all'],   // nothing sends as the bare domain: right, and no reason to fail
+        'bounce.example.com': ['v=spf1 include:amazonses.com ~all'],
+        '_dmarc.example.com': ['v=DMARC1; p=reject; adkim=s; aspf=s'],
+        ...Object.fromEntries(tokens.map((token) => [`${token}._domainkey.example.com`, ['p=MIGfMA0GCSq']])),
+    };
+    const { settings, set } = await makeSettings({ answers, lookups: { txt: async (host) => records[host] || [], mx: async () => [] } });
+    await set('sending', { ses_region: 'us-east-2' }, { ses_access_key_id: 'AKIA-sentinel', ses_secret_access_key: 'wJalr-sentinel' });
+    await set('dns', { dns_check_domain: 'example.com' });
+    const good = await settings.test(DNS_NAMESPACE, 'dns_check_domain');
+    assert.strictEqual(good.ok, true, good.message);
+    assert.ok(good.lines.some((line) => line.name === 'SPF' && line.detail.includes('bounce.example.com')));
+    assert.strictEqual(good.lines.filter((line) => line.name === 'DKIM' && line.state === 'ok').length, 3);
+
+    delete records['bbb222._domainkey.example.com'];
+    delete records['bounce.example.com'];
+    const bad = await settings.test(DNS_NAMESPACE, 'dns_check_domain');
+    assert.strictEqual(bad.ok, false);
+    const add = Object.fromEntries(bad.lines.filter((line) => line.state === 'missing').map((line) => [line.name, line.add]));
+    assert.deepStrictEqual([add.SPF.name, add.SPF.value], ['bounce.example.com', 'v=spf1 include:amazonses.com -all']);
+    assert.deepStrictEqual(add.DKIM, { type: 'CNAME', name: 'bbb222._domainkey.example.com', value: 'bbb222.dkim.amazonses.com' });
 });
 
 // ── the route the Setup tab calls ──────────────────────────────────────────────────────────────────────────────

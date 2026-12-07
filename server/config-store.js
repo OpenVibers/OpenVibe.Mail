@@ -24,7 +24,7 @@ const {
     SENDING_PROVIDERS, RECEIVING_PROVIDERS, DNS_PROVIDER,
     ALL_FIELDS, SECRET_KEYS, fieldsOf,
 } = require('./mail-providers');
-const { PROBES } = require('./mail-probes');
+const { PROBES, sesDomain } = require('./mail-probes');
 const { checkDomain } = require('./dns-check');
 
 const SERVICE = 'mail';
@@ -166,17 +166,22 @@ function createSettings({ db, config = {}, env = process.env, log = console, fet
             const provider = SENDING_PROVIDERS.find((item) => item.spfInclude && credsOf(item)[item.keys[0].local]);
             if (provider) includes.push(provider.spfInclude);
         }
+        // Amazon SES knows its own records for the domain; without a domain row this is the only place that names them.
+        const ses = SENDING_PROVIDERS.find((item) => item.id === 'ses');
+        const sesCreds = credsOf(ses);
+        const atSes = !rows.length && ses.keys.every((key) => sesCreds[key.local]) ? await sesDomain(sesCreds, domain, { fetchImpl }) : null;
+        if (atSes) includes.splice(0, includes.length, ses.spfInclude);
         const spfValue = includes.length ? `v=spf1 ${includes.map((host) => `include:${host}`).join(' ')} -all` : null;
         const dkimRecords = rows.flatMap((row) => {
             let list = [];
             try { list = typeof row.dkim_records === 'string' ? JSON.parse(row.dkim_records) : (row.dkim_records || []); } catch { list = []; }
             return Array.isArray(list) ? list : [];
-        });
+        }).concat(atSes ? atSes.dkimRecords : []);
         const mxHosts = custom ? ((config.inbound && config.inbound.mx) || []) : [];
         const dmarcValue = `v=DMARC1; p=none; rua=mailto:dmarc@${domain}`;
         try {
             const answer = await checkDomain({
-                domain, mxHosts, spfValue, spfIncludes: includes, dkimRecords, dmarcValue,
+                domain, mxHosts, spfValue, spfIncludes: includes, spfDomain: atSes && atSes.mailFrom, dkimRecords, dmarcValue,
                 lookupMx: (lookups && lookups.mx) || undefined,
                 lookupTxt: (lookups && lookups.txt) || undefined,
             });
