@@ -184,6 +184,7 @@ function createSettings({ db, config = {}, env = process.env, log = console, fet
                 domain, mxHosts, spfValue, spfIncludes: includes, spfDomain: atSes && atSes.mailFrom, dkimRecords, dmarcValue,
                 lookupMx: (lookups && lookups.mx) || undefined,
                 lookupTxt: (lookups && lookups.txt) || undefined,
+                lookupCname: (lookups && lookups.cname) || undefined,
             });
             const message = answer.message || (answer.ok ? 'ok — every record is there.' : 'failed — some records are missing.');
             return { ok: answer.ok, message, lines: answer.lines };

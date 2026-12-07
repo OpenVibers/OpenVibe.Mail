@@ -34,7 +34,7 @@ const line = (name, state, detail, add = null) => ({ name, state, detail, add })
  *   dkimRecords  the DKIM records stored for the domain: [{ type, name, value }]
  *   dmarcValue   the exact DMARC record to add
  */
-async function checkDomain({ domain, mxHosts = [], spfValue = null, spfIncludes = [], spfDomain = null, dkimRecords = [], dmarcValue = null, lookupMx = (host) => dns.resolveMx(host), lookupTxt = (host) => dns.resolveTxt(host) } = {}) {
+async function checkDomain({ domain, mxHosts = [], spfValue = null, spfIncludes = [], spfDomain = null, dkimRecords = [], dmarcValue = null, lookupMx = (host) => dns.resolveMx(host), lookupTxt = (host) => dns.resolveTxt(host), lookupCname = (host) => dns.resolveCname(host) } = {}) {
     const name = String(domain || '').trim().toLowerCase().replace(/\.$/, '');
     if (!name) return { ok: false, lines: [line('domain', 'missing', 'Name the domain to check first.')], message: 'Name the domain to check first.' };
 
@@ -70,8 +70,11 @@ async function checkDomain({ domain, mxHosts = [], spfValue = null, spfIncludes 
     if (records.length) {
         for (const record of records) {
             const found = await TXT(record.name, lookupTxt);
-            // A CNAME is followed to the provider's own key: any key there is the one the provider publishes.
-            const there = (record.type === 'CNAME' && found.some((value) => /(?:^|;)\s*p=[A-Za-z0-9+/]/.test(value)))
+            // A CNAME is right when it points to the provider. What stands there is the provider's: Amazon keeps some of its three keys empty,
+            // to rotate them (openvibe.email, 2026-12-06). A DNS host that answers for the CNAME itself shows the key instead.
+            const target = record.type === 'CNAME' ? (await Promise.resolve(lookupCname(record.name)).catch(() => [])).map((host) => String(host).toLowerCase().replace(/\.$/, '')) : [];
+            const there = target.includes(String(record.value).toLowerCase().replace(/\.$/, ''))
+                || (record.type === 'CNAME' && found.some((value) => /(?:^|;)\s*p=[A-Za-z0-9+/]/.test(value)))
                 || found.some((value) => value.replace(/\s+/g, '') === String(record.value).replace(/\s+/g, ''))
                 || found.some((value) => value.includes(String(record.value).split(' ')[0]));
             lines.push(there
