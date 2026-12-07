@@ -1,6 +1,7 @@
 /* OpenVibe.Email's page (Opus, 11-07): a ten-minute address that shows its code, for anyone, and a signed-in person's
  * own addresses. Everything is real: the address is made by POST /api/v1/burners and its code read from
- * GET /api/v1/burners/:id/code with the burner's own token, kept in this browser until the address expires. Nothing
+ * GET /api/v1/burners/:id/code with the burner's own token (a guest's) or the session (a signed-in person's), kept in this
+ * browser until the address expires. Nothing
  * here sends mail, and no message body is ever shown: only the code, the sender and the time. */
 (function () {
     'use strict';
@@ -51,7 +52,9 @@
         tick = setInterval(paint, 1000);
         var ask = function () {
             if (document.hidden || !current) return;
-            fetch('/api/v1/burners/' + encodeURIComponent(b.id) + '/code', { headers: { Accept: 'application/json', 'x-mail-burner-token': b.token }, credentials: 'same-origin' })
+            var headers = { Accept: 'application/json' };
+            if (b.token) headers['x-mail-burner-token'] = b.token;
+            fetch('/api/v1/burners/' + encodeURIComponent(b.id) + '/code', { headers: headers, credentials: 'same-origin' })
                 .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, j: j }; }); })
                 .then(function (res) {
                     if (res.ok && res.j && res.j.code) {
@@ -86,13 +89,15 @@
             .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, j: j }; }); })
             .then(function (res) {
                 btn.disabled = false;
-                if (!res.ok || !res.j.burner || !res.j.token) {
+                // A signed-in person's address belongs to their account and has no token of its own: the session opens it. Asking for one here told
+                // every signed-in person "No address was made" while it was (2026-12-07).
+                if (!res.ok || !res.j.burner) {
                     say(res.status === 429 ? 'You have made a lot of addresses from here this hour. Try again later, or sign in.'
                         : res.status === 503 ? 'Every free address is in use right now. Try again in a few minutes.'
                             : (res.j && res.j.detail) || 'No address was made. Try again.');
                     return;
                 }
-                var b = { id: res.j.burner.id, address: res.j.burner.address, expires_at: res.j.burner.expires_at, token: res.j.token };
+                var b = { id: res.j.burner.id, address: res.j.burner.address, expires_at: res.j.burner.expires_at, token: res.j.token || null };
                 save(b);
                 show(b);
             })
