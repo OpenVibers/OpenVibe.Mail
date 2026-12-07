@@ -45,7 +45,7 @@ const PROBES = {
         const path = '/v2/email/identities';
         const signed = sesGetAuthorization({ accessKeyId: creds.accessKeyId, secretAccessKey: creds.secretAccessKey, region: creds.region }, path);
         const data = await json(fetchImpl, `https://${signed.host}${path}`, { host: signed.host, 'x-amz-date': signed.date, authorization: signed.authorization });
-        const list = Array.isArray(data.Identities) ? data.Identities : [];
+        const list = Array.isArray(data.EmailIdentities) ? data.EmailIdentities : [];   // ListEmailIdentities' own name for it
         return { ok: true, detail: `Amazon SES answered: the key may send from ${plural(list.length, 'one identity', `${list.length} identities`)}.` };
     },
 
@@ -141,4 +141,20 @@ const PROBES = {
     },
 };
 
-module.exports = { PROBES, json, basic };
+/**
+ * What Amazon SES expects in the DNS of one domain: its Easy DKIM records, and the domain its bounces come from when the domain has a custom
+ * MAIL FROM (SPF is read there, not at the domain itself). null when SES does not know the domain or the key may not read it.
+ */
+async function sesDomain(creds, domain, { fetchImpl }) {
+    const path = `/v2/email/identities/${encodeURIComponent(domain)}`;
+    const signed = sesGetAuthorization({ accessKeyId: creds.accessKeyId, secretAccessKey: creds.secretAccessKey, region: creds.region }, path);
+    let data;
+    try { data = await json(fetchImpl, `https://${signed.host}${path}`, { host: signed.host, 'x-amz-date': signed.date, authorization: signed.authorization }); } catch { return null; }
+    const tokens = data.DkimAttributes && Array.isArray(data.DkimAttributes.Tokens) ? data.DkimAttributes.Tokens : [];
+    return {
+        mailFrom: (data.MailFromAttributes && data.MailFromAttributes.MailFromDomain) || null,
+        dkimRecords: tokens.map((token) => ({ type: 'CNAME', name: `${token}._domainkey.${domain}`, value: `${token}.dkim.amazonses.com` })),
+    };
+}
+
+module.exports = { PROBES, sesDomain, json, basic };
