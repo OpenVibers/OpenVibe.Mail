@@ -30,7 +30,8 @@ const RECORDED = {
     'https://api.resend.com/domains': { body: { data: [{ name: 'openvibe.email', status: 'verified' }] } },
     'https://api.mailgun.net/v3/domains': { body: { items: [{ name: 'openvibe.email' }], total_count: 1 } },
     'https://api.sendgrid.com/v3/scopes': { body: { scopes: ['mail.send', 'mail.settings.read'] } },
-    'https://api.brevo.com/v3/account': { body: { email: 'owner@openvibe.email', plan: 'starter' } },
+    // Brevo's real shape: plan is a list of objects (12-07: a string here hid "[object Object] plan")
+    'https://api.brevo.com/v3/account': { body: { email: 'owner@openvibe.email', plan: [{ type: 'free', credits: 300, creditsType: 'sendLimit' }] } },
     'https://api.cloudflare.com/client/v4/zones': { body: { success: true, result: [{ id: 'zone_1', name: 'openvibe.email' }] } },
     'https://api.cloudflare.com/client/v4/zones/zone_1/email/routing/rules': { body: { success: true, result: [{ id: 'rule_1', name: 'to the inbox', enabled: true }] } },
     'https://email.eu-west-1.amazonaws.com/v2/email/identities': { body: { EmailIdentities: [{ IdentityType: 'DOMAIN', IdentityName: 'openvibe.email', SendingEnabled: true, VerificationStatus: 'SUCCESS' }] } },
@@ -213,6 +214,14 @@ test('the SMTP relay signs in and stops: no letter is sent', async () => {
     } finally {
         await new Promise((resolve) => server.close(resolve));
     }
+});
+
+test('the Brevo test names the plan from Brevo\'s list of plans', async () => {
+    const answer = (body) => PROBES.brevo({ apiKey: 'xkeysib-sentinel' }, { fetchImpl: async () => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } }) });
+    assert.strictEqual((await answer({ plan: [{ type: 'free', credits: 300, creditsType: 'sendLimit' }] })).detail, 'Brevo answered: the key works on the free plan.');
+    assert.strictEqual((await answer({ plan: 'starter' })).detail, 'Brevo answered: the key works on the starter plan.');
+    assert.strictEqual((await answer({ plan: [{}] })).detail, 'Brevo answered: the key works.');
+    assert.ok(!/object Object/.test((await answer({ plan: [{ credits: 1 }] })).detail));
 });
 
 test('a provider that refuses answers in one line, with the key cut out', async () => {
