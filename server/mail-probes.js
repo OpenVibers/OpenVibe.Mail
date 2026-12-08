@@ -90,7 +90,11 @@ const PROBES = {
     /** Brevo: the account the key belongs to. */
     async brevo(creds, { fetchImpl }) {
         const data = await json(fetchImpl, 'https://api.brevo.com/v3/account', { 'api-key': creds.apiKey });
-        const plan = data && data.plan ? ` on the ${String(data.plan).slice(0, 40)} plan` : '';
+        // Brevo's account answer lists its plans: [{ type: 'free', credits: 300, creditsType: 'sendLimit' }]. The first
+        // one's type names it (12-07: the Setup test said "the key works on the [object Object] plan").
+        const first = data && Array.isArray(data.plan) ? data.plan[0] : data && data.plan;
+        const name = first && typeof first === 'object' ? first.type : first;
+        const plan = typeof name === 'string' && name.trim() ? ` on the ${name.trim().slice(0, 40)} plan` : '';
         return { ok: true, detail: `Brevo answered: the key works${plan}.` };
     },
 
