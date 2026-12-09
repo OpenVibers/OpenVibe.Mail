@@ -19,6 +19,9 @@ const dns = require('node:dns/promises');
 const TXT = async (host, lookupTxt) => (await Promise.resolve(lookupTxt(host)).catch(() => [])).map((parts) => (Array.isArray(parts) ? parts.join('') : String(parts)));
 const MX = async (host, lookupMx) => (await Promise.resolve(lookupMx(host)).catch(() => [])).map((record) => ({ exchange: String(record.exchange || '').toLowerCase().replace(/\.$/, ''), priority: Number(record.priority || 0) }));
 
+/** The DKIM selectors of the common sending providers, read when no record is stored for the domain. */
+const DKIM_SELECTORS = ['resend', 'google', 'selector1', 'selector2', 's1', 's2', 'k1', 'k2', 'pm', 'mxvault', 'default', 'dkim', 'mail', 'smtp'];
+
 /** The line of one record: it is there, it is missing, or it is optional. */
 const line = (name, state, detail, add = null) => ({ name, state, detail, add });
 
@@ -55,11 +58,24 @@ async function checkDomain({ domain, mxHosts = [], spfValue = null, spfIncludes 
     }
 
     // SPF: what the domain says about its sending servers.
-    const spfName = String(spfDomain || name).toLowerCase().replace(/\.$/, '');
-    const txt = await TXT(spfName, lookupTxt);
-    const spf = txt.find((value) => /^v=spf1(?:\s|$)/i.test(value));
+    let spfName = String(spfDomain || name).toLowerCase().replace(/\.$/, '');
+    let txt = await TXT(spfName, lookupTxt);
+    let spf = txt.find((value) => /^v=spf1(?:\s|$)/i.test(value));
     const wanted = (spfIncludes || []).filter(Boolean);
-    const notNamed = wanted.filter((include) => !spf || !spf.includes(`include:${include}`));
+    let notNamed = wanted.filter((include) => !spf || !spf.includes(`include:${include}`));
+    // No MAIL FROM was named and the bare domain does not name the provider: Resend (and SES's custom MAIL FROM) send
+    // from a subdomain, send.<domain>, and the bare domain rightly says v=spf1 -all (12-08: openvibe.email and
+    // openvibe.network were reported missing SPF although send.<domain> names amazonses.com).
+    if (!spfDomain && wanted.length && notNamed.length) {
+        for (const sub of ['send', 'bounce', 'mail', 'em']) {
+            const host = `${sub}.${name}`;
+            const found = (await TXT(host, lookupTxt)).find((value) => /^v=spf1(?:\s|$)/i.test(value));
+            if (found && wanted.every((include) => found.includes(`include:${include}`))) {
+                spfName = host; txt = [found]; spf = found; notNamed = [];
+                break;
+            }
+        }
+    }
     if (spf && !notNamed.length) lines.push(line('SPF', 'ok', `SPF ok${spfName === name ? '' : ` (${spfName})`}: ${spf}`));
     else if (spf && notNamed.length) lines.push(line('SPF', 'missing', `SPF does not name ${notNamed.join(', ')}`, { type: 'TXT', name: spfName, value: spfValue || `v=spf1 ${wanted.map((include) => `include:${include}`).join(' ')} -all` }));
     else if (spfValue) lines.push(line('SPF', 'missing', 'SPF is missing', { type: 'TXT', name: spfName, value: spfValue }));
@@ -83,7 +99,20 @@ async function checkDomain({ domain, mxHosts = [], spfValue = null, spfIncludes 
         }
     } else {
         const bare = await TXT(`_domainkey.${name}`, lookupTxt);
-        lines.push(bare.length
+        // No stored records: the selectors the common providers sign with (Resend's resend._domainkey, Google's google,
+        // Microsoft's selector1/2, SendGrid's s1/s2, Mailchimp's k1, Postmark's pm…), as a key or a CNAME to one.
+        let selector = null;
+        if (!bare.length) {
+            for (const sel of DKIM_SELECTORS) {
+                const host = `${sel}._domainkey.${name}`;
+                const key = (await TXT(host, lookupTxt)).some((value) => /(?:^|;)\s*p=[A-Za-z0-9+/]/.test(value));
+                const alias = key ? [] : await Promise.resolve(lookupCname(host)).catch(() => []);
+                if (key || (alias && alias.length)) { selector = host; break; }
+            }
+        }
+        lines.push(selector
+            ? line('DKIM', 'ok', `DKIM ok: ${selector}`)
+            : bare.length
             ? line('DKIM', 'ok', 'DKIM ok: the domain key is published')
             : line('DKIM', 'missing', `DKIM is missing: ask your mail provider for its DKIM record and add it as CNAME <selector>._domainkey.${name}`, { type: 'CNAME', name: `<selector>._domainkey.${name}`, value: '<the value your provider shows>' }));
     }
