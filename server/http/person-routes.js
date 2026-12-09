@@ -10,6 +10,8 @@ function mountPersonMail(router, { db, config, stalwart, smtp, principal, wrap, 
     const read = principal.requirePerson(principal.CAPABILITIES.read);
     const write = principal.requirePerson(principal.CAPABILITIES.write);
     const policy = createNetworkPolicy(config, fetchImpl);
+    // A member's own addresses (12-07 §10): the plan decides how many named addresses and how short a name.
+    const membership = require('../domain/membership').createMembership({ config, fetchImpl });
     const noStore = (res) => res.set('Cache-Control', 'private, no-store');
     const humanOnly = (req, res, next) => req.principal?.kind === 'user' ? next()
         : fail(req, res, 403, 'mail.person_required', 'Sign in as the account owner to send or forward mail.');
@@ -21,7 +23,8 @@ function mountPersonMail(router, { db, config, stalwart, smtp, principal, wrap, 
     router.post('/api/v1/me/mail/person-addresses', write, wrap(async (req, res) => {
         const kind = req.body?.kind === 'name' ? 'name' : req.body?.kind === 'custom' ? 'custom' : 'alias';
         try {
-            const address = await addresses.createAddress({ db, config, stalwart, owner: ownerOf(req), local: req.body?.name, domain: req.body?.domain, kind });
+            const plan = kind === 'name' || String(req.body?.name || '').trim().length < 3 ? await membership.planOf(ownerOf(req)) : null;
+            const address = await addresses.createAddress({ db, config, stalwart, owner: ownerOf(req), local: req.body?.name, domain: req.body?.domain, kind, plan });
             return noStore(res).status(201).json({ address, kind });
         } catch (err) { return fail(req, res, 422, 'mail.address.invalid', err.message); }
     }));
