@@ -328,6 +328,27 @@ test('a domain at Amazon SES: SPF is read where its bounces come from, and DKIM 
     assert.deepStrictEqual(add.DKIM, { type: 'CNAME', name: 'bbb222._domainkey.example.com', value: 'bbb222.dkim.amazonses.com' });
 });
 
+test('a domain sending through Resend: SPF on send.<domain> and DKIM at resend._domainkey (12-08: openvibe.email was "missing" both)', async () => {
+    const records = {
+        'example.com': ['v=spf1 -all'],   // nothing sends as the bare domain
+        'send.example.com': ['v=spf1 include:amazonses.com ~all'],
+        'resend._domainkey.example.com': ['p=MIGfMA0GCSqGSIb3DQEB'],
+        '_dmarc.example.com': ['v=DMARC1; p=reject; adkim=s; aspf=s'],
+    };
+    const { settings, set } = await makeSettings({ lookups: { txt: async (host) => records[host] || [], mx: async () => [], cname: async () => [] } });
+    await set('sending', {}, { resend_api_key: 're_sentinel' });
+    await set('dns', { dns_check_domain: 'example.com' });
+    const good = await settings.test(DNS_NAMESPACE, 'dns_check_domain');
+    assert.strictEqual(good.ok, true, good.message);
+    assert.ok(good.lines.some((line) => line.name === 'SPF' && line.state === 'ok' && line.detail.includes('send.example.com')), good.message);
+    assert.ok(good.lines.some((line) => line.name === 'DKIM' && line.state === 'ok' && line.detail.includes('resend._domainkey.example.com')), good.message);
+    delete records['send.example.com'];
+    delete records['resend._domainkey.example.com'];
+    const bad = await settings.test(DNS_NAMESPACE, 'dns_check_domain');
+    assert.strictEqual(bad.ok, false, 'with neither, both are missing again');
+    assert.deepStrictEqual(bad.lines.filter((line) => line.state === 'missing').map((line) => line.name).sort(), ['DKIM', 'SPF']);
+});
+
 // ── the route the Setup tab calls ──────────────────────────────────────────────────────────────────────────────
 
 test('the test route answers one line, in the shape the Setup tab reads', async () => {
