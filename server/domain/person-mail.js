@@ -9,15 +9,22 @@ const { ensureOwnerMailbox, mailboxAddressFor } = require('./mailboxes');
 
 const ADDRESS = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
 const NAME = /^[a-z][a-z0-9-]{2,31}$/;
+// A member's name may be short (the owner's 12-07 §10: "short name + own address"): two characters, not three.
+const MEMBER_NAME = /^[a-z][a-z0-9-]{1,31}$/;
+/** Named addresses a plan allows (12-07 §10): free 1; Plus a short name and one more; Pro up to 10. */
+const NAMED = { plus: 2, pro: 10 };
+const namedAllowed = (plan) => NAMED[plan] || 1;
 const BLOCKED = /^(?:admin|abuse|billing|contact|help|info|mail|mailer-daemon|moderator|noreply|postmaster|root|security|support|webmaster|fuck|shit|nazi|hitler)(?:-|$)/i;
 
 function cleanAddress(value) {
     const address = String(value || '').trim().toLowerCase();
     return address.length <= 254 && ADDRESS.test(address) ? address : null;
 }
-function validateName(value) {
+function validateName(value, { member = false } = {}) {
     const name = String(value || '').trim().toLowerCase();
-    if (!NAME.test(name) || BLOCKED.test(name) || name.endsWith('-') || name.includes('--')) throw new Error('Choose a name of 3–32 letters, numbers or hyphens that is not reserved.');
+    if (!(member ? MEMBER_NAME : NAME).test(name) || BLOCKED.test(name) || name.endsWith('-') || name.includes('--')) {
+        throw new Error(`Choose a name of ${member ? 2 : 3}–32 letters, numbers or hyphens that is not reserved.`);
+    }
     return name;
 }
 function dailyLimit(signals, history) {
@@ -38,8 +45,8 @@ function paused(history) {
 async function recentHistory(db, owner) {
     return db.many(sql`SELECT status FROM mail_person_sends WHERE owner_subject=${owner} AND created_at > now()-interval '30 days' ORDER BY created_at DESC LIMIT 100`);
 }
-async function createAddress({ db, config, stalwart, owner, local, domain, kind = 'alias' }) {
-    const name = validateName(local);
+async function createAddress({ db, config, stalwart, owner, local, domain, kind = 'alias', plan = null }) {
+    const name = validateName(local, { member: plan === 'plus' || plan === 'pro' });
     const host = String(domain || config.addresses.base).toLowerCase();
     if (!['name','alias','custom'].includes(kind) || (kind === 'custom') !== (host !== config.addresses.base)) throw new Error('Choose an address type that matches its domain.');
     if (host !== config.addresses.base) {
@@ -49,7 +56,14 @@ async function createAddress({ db, config, stalwart, owner, local, domain, kind 
     const address = `${name}@${host}`;
     await db.tx(async (t) => {
         await ensureOwnerMailbox(t, { ownerSubject: owner, baseDomain: config.addresses.base });
-        if (kind === 'name' && await t.maybe(sql`SELECT 1 AS found FROM mail_person_addresses WHERE owner_subject=${owner} AND kind='name'`)) throw new Error('You already have a named address; use an alias.');
+        if (kind === 'name') {
+            const named = await t.maybe(sql`SELECT count(*) AS n FROM mail_person_addresses WHERE owner_subject=${owner} AND kind='name'`);
+            const allowed = namedAllowed(plan);
+            if (Number(named.n) >= allowed) {
+                throw new Error(allowed === 1 ? 'You already have a named address; use an alias. A membership gives you more.'
+                    : `You have ${allowed} named addresses, the most your ${plan === 'pro' ? 'Pro' : 'Plus'} membership gives; use an alias.`);
+            }
+        }
         const count = await t.maybe(sql`SELECT count(*) AS n FROM mail_person_addresses WHERE owner_subject=${owner}`);
         if (Number(count.n) >= 20) throw new Error('You can have up to 20 personal addresses.');
         const existing = await t.maybe(sql`SELECT owner_subject FROM mail_person_addresses WHERE address=${address}`);
@@ -184,4 +198,4 @@ async function send({ db, config, owner, from, recipients, subject, body, policy
     return { status: results.every((r) => r.status === 'accepted') ? 200 : 207, results, remaining: Math.max(0,limit-(await db.maybe(sql`SELECT attempts FROM mail_person_daily WHERE owner_subject=${owner} AND day=${day}`)).attempts) };
 }
 
-module.exports = { checkPolicy, cleanAddress, validateName, dailyLimit, paused, createAddress, senderAllowed, buildMessage, spamThresholds, validateSpamThresholds, saveSpamThresholds, send };
+module.exports = { namedAllowed, checkPolicy, cleanAddress, validateName, dailyLimit, paused, createAddress, senderAllowed, buildMessage, spamThresholds, validateSpamThresholds, saveSpamThresholds, send };

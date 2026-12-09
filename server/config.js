@@ -125,6 +125,8 @@ function load(overrides = null) {
             sessionAudience: env.OV_SESSION_AUDIENCE || 'openvibe.network',
         },
 
+        // OpenVibe.Billing on the host: a person's membership (their own addresses) is read from its entitlements.
+        billing: { internalUrl: String(env.OV_BILLING_INTERNAL_URL || 'http://127.0.0.1:4600').replace(/\/+$/, '') },
         oauth: {
             clientId: env.OV_OAUTH_CLIENT_ID || 'mail',
             clientSecret: env.OV_OAUTH_CLIENT_SECRET || '',
