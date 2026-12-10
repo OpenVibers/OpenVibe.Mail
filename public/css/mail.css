@@ -57,5 +57,11 @@
 
 .ml-card-link { font-weight: 750; color: var(--accent, #3b82f6); text-decoration: none; }
 .ml-card-link:hover, .ml-card-link:focus-visible { text-decoration: underline; }
+/* A card with a link is that link from edge to edge (12-09, UI note #425, Codex's 360 px walk: Open your inbox and Make
+   one in your inbox hit at 107 x 19 and 153 x 19 inside cards over 150 px tall). Each card holds one link. */
+.ml-card { position: relative; }
+.ml-card-link::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.ml-card-link:focus-visible { outline: 0; }
+.ml-card-link:focus-visible::after { outline: 2px solid var(--accent, #3b82f6); outline-offset: 2px; }
 /* Design rule 201: the intro is one line on a computer, at most two on a phone. */
 /* Intros are never clamped on a phone: they wrap (design rule never-hide-content; UI notes 274 and 153, 12-09). */
