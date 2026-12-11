@@ -1,6 +1,17 @@
 /* Mail composer: uploads stay in this draft until Send; the server validates every limit and sender again. */
 (function () {
   'use strict';
+  // An id without crypto.randomUUID (12-11: missing on older Safari and WebViews, and the bare call threw).
+  function newId() {
+    var c = window.crypto;
+    if (window.OVCompat) return window.OVCompat.uuid();
+    if (c && typeof c.randomUUID === 'function') return c.randomUUID();
+    var b = new Uint8Array(16);
+    if (c && typeof c.getRandomValues === 'function') c.getRandomValues(b); else { var i; for (i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256); }
+    b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+    var h = Array.prototype.map.call(b, function (x) { return (x < 16 ? '0' : '') + x.toString(16); }).join('');
+    return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
+  }
   function node(tag, text, cls) { var n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; }
   function button(text, fn) { var b = node('button', text, 'ib-btn is-quiet'); b.type = 'button'; b.onclick = fn; return b; }
   function preview(file) {
@@ -95,7 +106,7 @@
     var schedule = input('Schedule send (optional) · ' + Intl.DateTimeFormat().resolvedOptions().timeZone, '', 'datetime-local');
     var send = node('button','Send · 15 seconds to undo','ib-btn'); send.type = 'submit';
     form.appendChild(send); form.appendChild(button('Discard',function () { if (window.confirm('Discard this draft?')) d.close(); })); form.appendChild(status);
-    var requestId = crypto.randomUUID(), submitting = false;
+    var requestId = newId(), submitting = false;
     form.onsubmit = async function (event) {
       event.preventDefault(); if (reading || submitting) return;
       submitting = true; send.disabled = true; status.textContent = 'Saving your send…';

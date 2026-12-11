@@ -1,5 +1,16 @@
 (function () {
     'use strict';
+    // An id without crypto.randomUUID (12-11: missing on older Safari and WebViews, and the bare call threw).
+    function newId() {
+      var c = window.crypto;
+      if (window.OVCompat) return window.OVCompat.uuid();
+      if (c && typeof c.randomUUID === 'function') return c.randomUUID();
+      var b = new Uint8Array(16);
+      if (c && typeof c.getRandomValues === 'function') c.getRandomValues(b); else { var i; for (i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256); }
+      b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+      var h = Array.prototype.map.call(b, function (x) { return (x < 16 ? '0' : '') + x.toString(16); }).join('');
+      return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
+    }
     var root = document.querySelector('[data-mail-provider-admin]');
     if (!root) return;
     var list = root.querySelector('[data-provider-list]');
@@ -42,7 +53,7 @@
     });
     form.addEventListener('submit', function (event) {
         event.preventDefault(); say('');
-        var values = new FormData(form); var id = 'smtp_' + crypto.randomUUID();
+        var values = new FormData(form); var id = 'smtp_' + newId();
         var body = { adapter: values.get('adapter'), settings: {}, name: values.get('name'), host: values.get('host'), port: Number(values.get('port')), username: values.get('username'), password: values.get('password'), webhook_secret: values.get('webhook_secret'), free_daily: Number(values.get('free_daily')), free_monthly: Number(values.get('free_monthly')), price_per_thousand: Number(values.get('price_per_thousand')), monthly_budget: Number(values.get('monthly_budget')), rate_limit_per_minute: Number(values.get('rate_limit_per_minute')), enabled_kinds: Array.from(form.querySelectorAll('[name="kind"]:checked')).map(function (input) { return input.value; }), priority: Number(values.get('priority')), secure: form.elements.secure.checked, starttls: form.elements.starttls.checked, enabled: form.elements.enabled.checked };
         try { body.settings = JSON.parse(values.get('settings_json') || '{}'); } catch (_) { say('Provider settings must be valid JSON.'); return; }
         request('/api/v1/admin/mail/providers/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(body) }).then(function () { form.reset(); form.elements.port.value = '587'; form.elements.starttls.checked = true; status.textContent = 'Provider saved. Credentials will not be shown again.'; load(); }).catch(function (e) { say(e.message); });
