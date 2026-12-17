@@ -39,6 +39,9 @@ test('the agent files describe only the public page and API', async (t) => {
     assert.strictEqual(agent.body.id, 'mail');
     assert.strictEqual(agent.body.home, 'https://openvibe.email');
     assert.strictEqual(agent.body.openapi, 'https://openvibe.email/openapi.json');
+    assert.strictEqual(agent.body.docs, 'https://openvibe.services/docs/api/mail');
+    assert.ok(llms.text.includes('## For AI agents') && llms.text.includes(agent.body.docs));
+    assert.ok(!Object.hasOwn(agent.body, 'mcp'), 'Mail does not own a native MCP endpoint');
     assert.strictEqual(agent.body.llmsFull, 'https://openvibe.email/llms-full.txt');
     assert.ok(!JSON.stringify(agent.body).includes('/inbox'), 'the manifest names no private page');
 
