@@ -11,6 +11,7 @@ const contracts = require('openvibe-contracts');
 const seo = require('openvibe-shared/seo');
 
 const SITE_NAME = 'OpenVibe.Mail';
+const API_DOCS = 'https://openvibe.services/docs/api/mail';
 const { mailCopy } = require('./mail-copy');
 
 /** The words the agent files use: the home page's own (server/http/mail-copy.js), so both follow MAIL_OUTBOUND. */
@@ -66,7 +67,7 @@ function createDiscoveryRoutes({ config }) {
         home: base,
         api: `${base}/api/v1`,
         openapi: `${base}/openapi.json`,
-        docs: `${base}/openapi.json`,
+        docs: API_DOCS,
         llms: `${base}/llms.txt`,
         llmsFull: `${base}/llms-full.txt`,
         policy: {
@@ -102,10 +103,14 @@ function createDiscoveryRoutes({ config }) {
         sections: [
             { title: 'Start here', links: [
                 { title: SITE_NAME, url: `${base}/`, note: 'your address, masks, ten-minute addresses and agent inboxes' },
-                { title: 'OpenAPI 3.1 document', url: `${base}/openapi.json`, note: 'every public API route, with its fields' },
-                { title: 'Agent descriptor', url: `${base}/.well-known/agent.json` },
+
                 { title: 'Health', url: `${base}/api/health` },
                 { title: 'Release metadata', url: `${base}/release.json` },
+            ] },
+            { title: 'For AI agents', links: [
+                { title: 'Mail API reference', url: manifest.docs, html: true },
+                { title: 'OpenAPI 3.1 document', url: manifest.openapi, note: 'every public API route, with its fields' },
+                { title: 'Agent descriptor', url: `${base}/.well-known/agent.json` },
             ] },
         ],
         optional: [
