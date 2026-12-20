@@ -301,6 +301,28 @@ test('a reply to one of our own addresses goes over loopback, with no relay need
     assert.strictEqual(smtp.sent[0].route.port, 25);
 });
 
+test('a reply carrying an idempotency key sends once; the retry replays the sent answer', async (t) => {
+    const smtp = fakeSmtp();
+    const s = await boot({ smtp });
+    t.after(() => s.close());
+    const alice = s.network.addUser('alice');
+    const helper = (await s.post('/api/v1/agent-inboxes', { as: alice, json: { agent_id: 'helper' } })).body.agent_inbox;
+    helper.__mailbox = await s.db.value('SELECT address FROM mail_mailboxes WHERE owner_subject = $1', [alice.subject]);
+    const letter = s.mail.deliver({ mailboxAddress: helper.__mailbox, to: helper.address, from: 'alice@openvibe.email', subject: 'A note to myself', text: 'Remember the thing.' });
+    const body = { message_id: letter.id, body: 'Noted.', idempotency_key: 'reply:ticket_1:ack' };
+    const first = await s.post('/internal/mail/agents/helper/reply', { ...asActor(s, alice), json: body });
+    assert.strictEqual(first.status, 200, first.text);
+    assert.strictEqual(first.body.sent, true);
+    const retry = await s.post('/internal/mail/agents/helper/reply', { ...asActor(s, alice), json: body });
+    assert.strictEqual(retry.status, 200, retry.text);
+    assert.strictEqual(retry.body.sent, true);
+    assert.strictEqual(retry.body.rfc_message_id, first.body.rfc_message_id, 'the retry replays the same sent message');
+    assert.strictEqual(smtp.sent.length, 1, 'the retry sends nothing');
+    const unkeyed = await s.post('/internal/mail/agents/helper/reply', { ...asActor(s, alice), json: { message_id: letter.id, body: 'Again.' } });
+    assert.strictEqual(unkeyed.status, 200, unkeyed.text);
+    assert.strictEqual(smtp.sent.length, 2, 'an unkeyed reply still sends (legacy callers unchanged)');
+});
+
 test('the body is never in a log line', async (t) => {
     const s = await boot({ smtp: fakeSmtp() });
     t.after(() => s.close());

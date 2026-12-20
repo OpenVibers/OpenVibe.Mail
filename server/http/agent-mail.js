@@ -181,11 +181,14 @@ function mountAgentMail(app, { db, config, stalwart, principal, keys, smtp = nul
         // carries. A caller cannot forge a thread it was not part of.
         const headers = original.threadHeaders || {};
         const rfcReferences = [...new Set([...(headers.references || []), headers.messageId].filter(Boolean))].slice(-100);
+        const idempotencyKey = typeof body.idempotency_key === 'string' && body.idempotency_key.length > 0 ? body.idempotency_key : null;
+        if (idempotencyKey && idempotencyKey.length > 200) return res.status(422).json({ status: 422, code: 'mail.reply.bad_idempotency_key', detail: 'An idempotency key is at most 200 characters.' });
         const result = await sending.sendReply({
             db, config, inbox, owner: inbox.owner, to, body: text,
             subject: original.subject || null,
             inReplyTo: headers.messageId || null,
             references: rfcReferences,
+            idempotencyKey,
             agentName: inbox.agent_id,
             now,
             smtp,
