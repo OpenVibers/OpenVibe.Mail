@@ -96,7 +96,18 @@ function createDiscoveryRoutes({ config }) {
 
     // /llms.txt (llmstxt.org): the public page, the API document and the machine-readable files. The markdown mode
     // is off: this site has no Markdown twins.
-    r.get('/llms.txt', (_req, res) => res.type('text/plain').set('Cache-Control', CACHE).send(seo.llmsTxt({
+    const commandLine = () => `## Command line
+
+Public Mail JSON with curl and jq:
+
+\`\`\`sh
+curl -fsS "${base}/openapi.json" | jq '.paths | keys | length'
+curl -fsS "${base}/api/health" | jq '.'
+curl -fsS "${base}/.well-known/agent.json" | jq '{name, api, docs}'
+\`\`\`
+`;
+    r.get('/llms.txt', (_req, res) => {
+        const llms = seo.llmsTxt({
         name: SITE_NAME,
         summary: said.summary,
         details: said.details,
@@ -116,7 +127,10 @@ function createDiscoveryRoutes({ config }) {
         optional: [
             { title: 'Full text for language models', url: `${base}/llms-full.txt` },
         ],
-    })));
+    });
+    const body = llms.includes('\n## Optional\n') ? llms.replace('\n## Optional\n', `\n${commandLine()}\n## Optional\n`) : `${llms}\n${commandLine()}`;
+    res.type('text/plain').set('Cache-Control', CACHE).send(body);
+    });
 
     // /llms-full.txt (SEO-33): the same, with the public page's text.
     r.get('/llms-full.txt', (_req, res) => res.type('text/plain').set('Cache-Control', CACHE).send(seo.llmsFull({
