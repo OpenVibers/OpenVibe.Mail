@@ -14,6 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const express = require('express');
 const shell = require('openvibe-shared/shell');
+const seo = require('openvibe-shared/seo');
 const ovServe = require('openvibe-shared/serve');
 const cache = require('openvibe-shared/cache-policy');
 const contracts = require('openvibe-contracts');
@@ -90,7 +91,15 @@ function homePage(config) {
         description: words.description,
         canonical: `${base}/`,
         robots: 'index, follow',
-        jsonLd: [{ '@context': 'https://schema.org', '@type': 'WebApplication', name: SITE_NAME, url: `${base}/`, applicationCategory: 'CommunicationApplication', offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' } }],
+        // The page describes the site as well as the tool it is: the shared WebSite node (one @id and one publisher
+        // across OpenVibe, so a search engine sees one network) and the page that is part of it, beside the
+        // WebApplication the page always carried. No SearchAction: the page has no search, and a rule that names a
+        // route that does not exist is worse than no rule.
+        jsonLd: [
+            seo.jsonLd.website({ name: SITE_NAME, url: base, description: words.description }),
+            seo.jsonLd.webPage({ name: SITE_NAME, url: `${base}/`, description: words.description, siteUrl: base }),
+            { '@context': 'https://schema.org', '@type': 'WebApplication', name: SITE_NAME, url: `${base}/`, applicationCategory: 'CommunicationApplication', offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' } },
+        ],
         home: '/',
         navLinks: nav.links,
         navbar: nav,
