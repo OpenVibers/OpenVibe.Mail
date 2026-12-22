@@ -177,6 +177,54 @@ test('the code endpoint says so when no code has arrived', async (t) => {
     assert.strictEqual(code.body.code, 'mail.no_code');
 });
 
+test('a code that has not arrived says the address is live and until when', async (t) => {
+    const s = await boot();
+    t.after(() => s.close());
+    const made = await s.post('/api/v1/burners', { json: { expires: '10m' } });
+    const code = await s.get(`/api/v1/burners/${made.body.burner.id}/code`, { token: made.body.token });
+    assert.strictEqual(code.status, 404);
+    assert.strictEqual(code.body.code, 'mail.no_code');
+    assert.strictEqual(code.body.state, 'live');
+    assert.strictEqual(code.body.expires_at, made.body.burner.expires_at);
+});
+
+test('an expired burner not yet purged answers 410 and reads none of its mail', async (t) => {
+    const s = await boot();
+    t.after(() => s.close());
+    const alice = s.network.addUser('alice');
+    const guest = await s.post('/api/v1/burners', { json: { expires: '10m' } });
+    const owned = await s.post('/api/v1/burners', { as: alice, json: { expires: '1h' } });
+    for (const made of [guest, owned]) {
+        s.mail.deliver({
+            mailboxAddress: made.body.burner.address,
+            to: made.body.burner.address,
+            subject: 'Your verification code',
+            text: 'Your verification code is 918273.',
+        });
+    }
+    // The clock has passed the expiry; the purge job has not run yet.
+    await s.db.exec("UPDATE mail_burners SET expires_at = now() - interval '1 minute'");
+    const reads = { list: s.mail.calls.listMessages, body: s.mail.calls.messageBody };
+
+    for (const [made, who] of [[guest, { token: guest.body.token }], [owned, { as: alice }]]) {
+        for (const what of ['code', 'messages']) {
+            const got = await s.get(`/api/v1/burners/${made.body.burner.id}/${what}`, who);
+            assert.strictEqual(got.status, 410, `${what}: the address is gone`);
+            assert.strictEqual(got.body.code, 'mail.burner_expired');
+            assert.strictEqual(got.body.state, 'expired');
+            assert.ok(got.body.expires_at);
+            assert.ok(!JSON.stringify(got.body).includes('918273'), `${what}: no code from an expired address`);
+        }
+    }
+    assert.deepStrictEqual({ list: s.mail.calls.listMessages, body: s.mail.calls.messageBody }, reads, 'the mail server was not read');
+
+    // Somebody else still learns nothing, expired or not.
+    const bob = s.network.addUser('bob');
+    const theirs = await s.get(`/api/v1/burners/${owned.body.burner.id}/code`, { as: bob });
+    assert.strictEqual(theirs.status, 404);
+    assert.strictEqual(theirs.body.code, 'mail.not_found');
+});
+
 test('an agent gets an inbox, and the messages sent to it', async (t) => {
     const s = await boot();
     t.after(() => s.close());

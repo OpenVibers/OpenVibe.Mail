@@ -89,7 +89,7 @@ masks to a website.
 | `POST` | `/burners` | a person, or nobody (`{ expires: "10m" \| "1h" \| "1d" \| "7d", first_message_only }`) |
 | `GET` | `/burners` | a person |
 | `GET` | `/burners/:id/messages` | the owner, or the holder of the returned `x-mail-burner-token` |
-| `GET` | `/burners/:id/code` | the same; the newest verification code, extracted from text or HTML |
+| `GET` | `/burners/:id/code` | the same; the newest verification code, extracted from text or HTML; none yet is 404 `mail.no_code` with `state` and `expires_at`; past its expiry either burner route is 410 `mail.burner_expired` and reads nothing |
 | `POST` | `/agent-inboxes` | a person; `{ agent_id }` |
 | `GET` | `/agent-inboxes` | a person |
 | `GET` | `/agent-inboxes/:id/messages` | the owner |

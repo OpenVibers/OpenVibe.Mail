@@ -271,6 +271,18 @@ function createApi({ db, config, stalwart, events, principal, log = console, smt
         return res.json({ burners: list });
     }));
 
+    /**
+     * A burner whose time is up, before the purge job has removed it, answers 410 and reads nothing: its mail is
+     * about to be deleted and must not be served in the meantime, and "no code yet" would be a false answer.
+     */
+    function expired(req, res, burner) {
+        return http.sendProblem(res, 410, 'mail.burner_expired', {
+            detail: 'That address has expired, and its mail is deleted.',
+            ctx: req.ov,
+            extra: { state: 'expired', expires_at: burners.shape(burner).expires_at },
+        });
+    }
+
     /** The messages of a burner: the person's own, or the one whose token was sent. */
     router.get('/api/v1/burners/:id/messages', wrap(async (req, res) => {
         const burner = await burners.authorizeBurner({
@@ -280,6 +292,7 @@ function createApi({ db, config, stalwart, events, principal, log = console, smt
             token: burnerTokenOf(req),
         });
         if (!burner) return fail(req, res, 404, 'mail.not_found', 'That burner does not exist.');
+        if (burners.stateOf(burner) === 'expired') return expired(req, res, burner);
         const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 100);
         const messages = await burners.burnerMessages({ db, stalwart, events, burner, limit });
         return res.json({ messages });
@@ -294,8 +307,16 @@ function createApi({ db, config, stalwart, events, principal, log = console, smt
             token: burnerTokenOf(req),
         });
         if (!burner) return fail(req, res, 404, 'mail.not_found', 'That burner does not exist.');
+        if (burners.stateOf(burner) === 'expired') return expired(req, res, burner);
         const found = await burners.burnerCode({ db, stalwart, events, burner });
-        if (!found) return fail(req, res, 404, 'mail.no_code', 'No verification code has arrived yet.');
+        if (!found) {
+            // Still waiting is an ordinary answer, not a failure: say what the address is and until when it lives.
+            return http.sendProblem(res, 404, 'mail.no_code', {
+                detail: 'No verification code has arrived yet.',
+                ctx: req.ov,
+                extra: { state: burners.stateOf(burner), expires_at: burners.shape(burner).expires_at },
+            });
+        }
         return res.json(found);
     }));
 

@@ -62,7 +62,8 @@
                         codeFrom.textContent = (res.j.from ? 'From ' + res.j.from : 'Arrived') + (res.j.received_at ? ' at ' + new Date(res.j.received_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '');
                         codeBox.hidden = false;
                         wait.hidden = true;
-                    } else if (res.status === 404 && res.j && res.j.code !== 'mail.no_code') {
+                    } else if (res.status === 410 || (res.status === 404 && res.j && res.j.code !== 'mail.no_code')) {
+                        // 410: the server says its time is up (this device's clock may run slow); 404: it is gone.
                         expire();
                     }
                 })
