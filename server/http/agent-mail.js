@@ -157,6 +157,14 @@ function mountAgentMail(app, { db, config, stalwart, principal, keys, smtp = nul
         const text = typeof body.body === 'string' ? body.body : '';
         if (!text.trim()) return res.status(422).json({ status: 422, code: 'mail.reply.empty', detail: 'A reply needs a body.' });
         if (text.length > MAX_REPLY) return res.status(422).json({ status: 422, code: 'mail.reply.too_long', detail: `A reply is at most ${MAX_REPLY} characters.` });
+        // The idempotency key is optional, and only an omitted key keeps the unkeyed behaviour. A key that is sent
+        // must be well formed: an empty, non-string or malformed one is refused here, before anything is read or
+        // sent, instead of quietly becoming "no key" and sending again on every retry.
+        const hasKey = Object.prototype.hasOwnProperty.call(body, 'idempotency_key') && body.idempotency_key !== undefined;
+        if (hasKey && !sending.isIdempotencyKey(body.idempotency_key)) {
+            return res.status(422).json({ status: 422, code: 'mail.reply.bad_idempotency_key', detail: 'An idempotency key is 1 to 200 letters, digits or : . _ - characters.' });
+        }
+        const idempotencyKey = hasKey ? body.idempotency_key : null;
 
         const messageId = String(body.message_id || '');
         if (!ID_RE.test(messageId)) return res.status(422).json({ status: 422, code: 'mail.reply.no_message', detail: 'A reply answers a message: message_id is required.' });
@@ -181,8 +189,6 @@ function mountAgentMail(app, { db, config, stalwart, principal, keys, smtp = nul
         // carries. A caller cannot forge a thread it was not part of.
         const headers = original.threadHeaders || {};
         const rfcReferences = [...new Set([...(headers.references || []), headers.messageId].filter(Boolean))].slice(-100);
-        const idempotencyKey = typeof body.idempotency_key === 'string' && body.idempotency_key.length > 0 ? body.idempotency_key : null;
-        if (idempotencyKey && idempotencyKey.length > 200) return res.status(422).json({ status: 422, code: 'mail.reply.bad_idempotency_key', detail: 'An idempotency key is at most 200 characters.' });
         const result = await sending.sendReply({
             db, config, inbox, owner: inbox.owner, to, body: text,
             subject: original.subject || null,

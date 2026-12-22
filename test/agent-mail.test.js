@@ -324,29 +324,48 @@ test('a reply carrying an idempotency key sends once; the retry replays the sent
     assert.strictEqual(smtp.sent.length, 2, 'an unkeyed reply still sends (legacy callers unchanged)');
 });
 
-/** An SMTP stand-in whose first call waits for release() and then answers `firstOutcome`; later calls answer ok at once. */
-function gatedSmtp(firstOutcome = { ok: true, code: 250, reason: null }) {
-    const sent = [];
-    let calls = 0;
-    let releaseGate;
-    const gate = new Promise((resolve) => { releaseGate = resolve; });
+const { sendReply } = require('../server/domain/sending');
+const net = require('net');
+const dnsPromises = require('node:dns/promises');
+
+const OK = { ok: true, code: 250, reason: null };
+const LOST_ACK = { ok: false, code: 0, reason: 'the mail server closed the connection' };
+const REFUSED = { ok: false, code: 550, reason: 'Mailbox unavailable' };
+const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+
+/**
+ * A transport stand-in that holds every call until the test answers it: begun(i) resolves when call i starts,
+ * answer(i, outcome) lets it finish. No timers: each step waits on the event it needs.
+ */
+function heldSmtp() {
+    const calls = [];
+    const begun = [];
+    const answers = [];
+    const at = (list, i) => list[i] || (list[i] = deferred());
     return {
-        sent,
-        release: () => releaseGate(),
-        calls: () => calls,
+        calls,
+        begun: (i) => at(begun, i).promise,
+        answer: (i, outcome = OK) => at(answers, i).resolve(outcome),
+        releaseAll() { for (let i = 0; i < calls.length; i += 1) at(answers, i).resolve(OK); },
         async sendMessage(route, message) {
-            calls += 1;
-            sent.push({ route, message });
-            if (calls === 1) await gate;
-            return calls === 1 ? firstOutcome : { ok: true, code: 250, reason: null };
+            const i = calls.length;
+            calls.push({ route, message });
+            at(begun, i).resolve();
+            return at(answers, i).promise;
         },
     };
 }
 
-async function until(fn, ms = 10000) {
-    const end = Date.now() + ms;
-    while (Date.now() < end) { if (fn()) return true; await new Promise((r) => setTimeout(r, 25)); }
-    return fn();
+/** Resolves once a request reads its key's claim while another request is dispatching it (it then waits on it). */
+function claimSeen(db) {
+    const seen = deferred();
+    const maybe = db.maybe;
+    db.maybe = async (...args) => {
+        const row = await maybe.apply(db, args);
+        if (row && row.transport === 'dispatching') seen.resolve();
+        return row;
+    };
+    return seen.promise;
 }
 
 async function replyFixture(s, from) {
@@ -361,11 +380,6 @@ const keyedReply = (s, alice, letter, key = 'reply:race:1', agent = 'helper') =>
     ...asActor(s, alice), json: { message_id: letter.id, body: 'Noted.', idempotency_key: key },
 });
 
-const RACE_ROUTES = [
-    { name: 'local', env: {}, from: 'alice@openvibe.email' },
-    { name: 'direct relay', env: { MAIL_OUTBOUND: 'on', MAIL_RELAY_HOST: 'relay.example.net', MAIL_RELAY_USER: 'openvibe', MAIL_RELAY_PASSWORD: 'x' }, from: 'dana@example.net' },
-];
-
 async function seedManaged(s) {
     await providers.save({ db: s.db, config: s.config, input: {
         id: 'smtp_main', name: 'main', host: 'smtp.example.net', username: 'u', password: 'p',
@@ -374,94 +388,150 @@ async function seedManaged(s) {
     } });
 }
 
-for (const route of RACE_ROUTES) {
-    test(`overlapping keyed replies send exactly once (${route.name})`, async (t) => {
-        const smtp = gatedSmtp();
-        const s = await boot({ smtp, env: route.env });
-        t.after(() => s.close());
-        const { alice, letter } = await replyFixture(s, route.from);
-        const first = keyedReply(s, alice, letter);
-        assert.ok(await until(() => smtp.calls() === 1), 'the first request dispatched');
-        const second = keyedReply(s, alice, letter);
-        await new Promise((r) => setTimeout(r, 800));
-        smtp.release();
-        const [r1, r2] = await Promise.all([first, second]);
-        assert.strictEqual(smtp.calls(), 1, 'the overlapping retry did not dispatch a second letter');
-        assert.strictEqual(r1.status, 200, r1.text);
-        assert.strictEqual(r2.status, 200, r2.text);
-        assert.strictEqual(r1.body.sent, true);
-        assert.strictEqual(r2.body.sent, true, 'the overlapping retry replays the sent answer');
-        assert.strictEqual(r2.body.rfc_message_id, r1.body.rfc_message_id);
-        assert.strictEqual(smtp.calls(), 1);
-    });
-
-    test(`a late refusal does not overwrite a recorded success (${route.name})`, async (t) => {
-        const smtp = gatedSmtp({ ok: false, code: 550, reason: 'Mailbox unavailable' });
-        const s = await boot({ smtp, env: route.env });
-        t.after(() => s.close());
-        const { alice, helper, letter } = await replyFixture(s, route.from);
-        const first = keyedReply(s, alice, letter);   // dispatches first, then its attempt is refused
-        assert.ok(await until(() => smtp.calls() === 1), 'the first request dispatched');
-        const second = keyedReply(s, alice, letter);  // overlapping retry with the same key
-        await new Promise((r) => setTimeout(r, 800));
-        smtp.release();
-        const [r1, r2] = await Promise.all([first, second]);
-        assert.strictEqual(r1.body.sent, false, 'the first attempt was refused');
-        assert.strictEqual(r2.body.sent, true, 'the retry took over and sent');
-        const row = await s.db.maybe('SELECT sent FROM mail_sent_mail WHERE inbox_id = $1', [helper.id]);
-        assert.strictEqual(row.sent, true, 'the recorded success stands');
-        const third = await keyedReply(s, alice, letter);
-        assert.strictEqual(third.body.sent, true);
-        assert.strictEqual(smtp.calls(), 2, 'the next retry replays instead of sending again');
-    });
-}
-
-const { sendReply } = require('../server/domain/sending');
 const MANAGED_LOOKUPS = {
     txt: async () => [['v=DKIM1; k=rsa; p=test']],
     mx: async () => [{ exchange: 'mx.example.net', priority: 10 }],
 };
 
-test('overlapping keyed replies send exactly once (managed relay)', async (t) => {
-    const smtp = gatedSmtp();
-    const s = await boot({ smtp, env: { MAIL_OUTBOUND: 'on', MAIL_PROVIDER_KEK: 'test-only-key' } });
-    t.after(() => s.close());
-    await seedManaged(s);
-    const { alice, helper } = await replyFixture(s, 'dana@example.net');
-    const send = () => sendReply({ db: s.db, config: s.config, inbox: helper, owner: alice.subject, to: 'dana@example.net', body: 'Noted.', idempotencyKey: 'reply:race:1', smtp, lookups: MANAGED_LOOKUPS });
-    const first = send();
-    assert.ok(await until(() => smtp.calls() === 1), 'the first request dispatched');
-    const second = send();
-    await new Promise((r) => setTimeout(r, 800));
-    smtp.release();
-    const [r1, r2] = await Promise.all([first, second]);
-    assert.strictEqual(r1.sent, true, JSON.stringify(r1));
-    assert.strictEqual(r2.sent, true, 'the overlapping retry replays the sent answer');
-    assert.strictEqual(r2.rfc_message_id, r1.rfc_message_id);
-    assert.strictEqual(smtp.calls(), 1);
-});
+/**
+ * The three transports a keyed reply can take. `send` is the production caller (the HTTP route; the managed relay
+ * through sendReply with its DNS stand-in), `direct({ db })` is sendReply itself on a chosen database handle.
+ */
+const ROUTES = [
+    { name: 'local', env: {}, to: 'alice@openvibe.email', kind: 'local' },
+    { name: 'direct relay', env: { MAIL_OUTBOUND: 'on', MAIL_RELAY_HOST: 'relay.example.net', MAIL_RELAY_USER: 'openvibe', MAIL_RELAY_PASSWORD: 'x' }, to: 'dana@example.net', kind: 'relay' },
+    { name: 'managed relay', env: { MAIL_OUTBOUND: 'on', MAIL_PROVIDER_KEK: 'test-only-key' }, to: 'dana@example.net', kind: 'relay', managed: true },
+];
 
-test('a late refusal does not overwrite a recorded success (managed relay)', async (t) => {
-    const smtp = gatedSmtp({ ok: false, code: 550, reason: 'Mailbox unavailable' });
-    const s = await boot({ smtp, env: { MAIL_OUTBOUND: 'on', MAIL_PROVIDER_KEK: 'test-only-key' } });
-    t.after(() => s.close());
-    await seedManaged(s);
-    const { alice, helper } = await replyFixture(s, 'dana@example.net');
-    const send = () => sendReply({ db: s.db, config: s.config, inbox: helper, owner: alice.subject, to: 'dana@example.net', body: 'Noted.', idempotencyKey: 'reply:race:1', smtp, lookups: MANAGED_LOOKUPS });
-    const first = send();
-    assert.ok(await until(() => smtp.calls() === 1), 'the first request dispatched');
-    const second = send();
-    await new Promise((r) => setTimeout(r, 800));
-    smtp.release();
-    const [r1, r2] = await Promise.all([first, second]);
-    assert.strictEqual(r1.sent, false, 'the first attempt was refused');
-    assert.strictEqual(r2.sent, true, 'the retry took over and sent');
-    const row = await s.db.maybe('SELECT sent FROM mail_sent_mail WHERE inbox_id = $1', [helper.id]);
-    assert.strictEqual(row.sent, true, 'the recorded success stands');
-    const third = await send();
-    assert.strictEqual(third.sent, true);
-    assert.strictEqual(smtp.calls(), 2, 'the next retry replays instead of sending again');
-});
+async function routeFixture(t, route, smtp) {
+    const s = await boot({ smtp, env: route.env });
+    t.after(async () => { if (smtp.releaseAll) smtp.releaseAll(); await s.close(); });
+    if (route.managed) await seedManaged(s);
+    const { alice, helper, letter } = await replyFixture(s, route.to);
+    const direct = ({ db = s.db, key = 'reply:race:1' } = {}) => sendReply({
+        db, config: s.config, inbox: helper, owner: alice.subject, to: route.to, body: 'Noted.', idempotencyKey: key, smtp,
+        ...(route.managed ? { lookups: MANAGED_LOOKUPS } : {}),
+    });
+    const send = (key = 'reply:race:1') => (route.managed ? direct({ key }) : keyedReply(s, alice, letter, key).then((r) => r.body));
+    const row = () => s.db.maybe('SELECT sent, uncertain, transport, attempt FROM mail_sent_mail WHERE inbox_id = $1', [helper.id]);
+    // The claim's clock moved past CLAIM_STALE_MS, as if its request had stalled that long.
+    const expire = () => s.db.exec("UPDATE mail_sent_mail SET created_at = now() - interval '10 minutes' WHERE inbox_id = $1", [helper.id]);
+    return { s, helper, send, direct, row, expire };
+}
+
+for (const route of ROUTES) {
+    test(`overlapping keyed replies send exactly once (${route.name})`, async (t) => {
+        const smtp = heldSmtp();
+        const { s, send } = await routeFixture(t, route, smtp);
+        const waiting = claimSeen(s.db);
+        const first = send();
+        await smtp.begun(0);
+        const second = send();
+        await waiting;                      // the retry is now waiting on the first request's claim
+        smtp.answer(0, OK);
+        const [r1, r2] = await Promise.all([first, second]);
+        assert.strictEqual(r1.sent, true, JSON.stringify(r1));
+        assert.strictEqual(r2.sent, true, 'the overlapping retry replays the sent answer');
+        assert.strictEqual(r2.rfc_message_id, r1.rfc_message_id);
+        assert.strictEqual(smtp.calls.length, 1, 'the overlapping retry did not dispatch a second letter');
+    });
+
+    test(`a confirmed refusal is retried, and the success it then records stands (${route.name})`, async (t) => {
+        const smtp = heldSmtp();
+        const { s, send, row } = await routeFixture(t, route, smtp);
+        const waiting = claimSeen(s.db);
+        const first = send();
+        await smtp.begun(0);
+        const second = send();
+        await waiting;
+        smtp.answer(0, REFUSED);            // the first attempt is refused for certain: the waiting retry takes over
+        await smtp.begun(1);
+        smtp.answer(1, OK);
+        const [r1, r2] = await Promise.all([first, second]);
+        assert.strictEqual(r1.sent, false, 'the first attempt was refused');
+        assert.strictEqual(r2.sent, true, 'the retry took over and sent');
+        assert.strictEqual((await row()).sent, true, 'the recorded success stands');
+        const third = await send();
+        assert.strictEqual(third.sent, true);
+        assert.strictEqual(smtp.calls.length, 2, 'the next retry replays instead of sending again');
+    });
+
+    test(`a lost acknowledgment is never sent again (${route.name})`, async (t) => {
+        const smtp = heldSmtp();
+        const { send, row } = await routeFixture(t, route, smtp);
+        const first = send();
+        await smtp.begun(0);
+        smtp.answer(0, LOST_ACK);           // the letter may have gone: the server never confirmed either way
+        const r1 = await first;
+        assert.strictEqual(r1.sent, false);
+        const retry = await Promise.race([send(), smtp.begun(1).then(() => 'dispatched again')]);
+        assert.notStrictEqual(retry, 'dispatched again', 'a retry after a lost acknowledgment must not send a second letter');
+        const settled = await row();
+        assert.deepStrictEqual([settled.sent, settled.uncertain, settled.transport], [false, true, route.kind], 'recorded as uncertain');
+        assert.strictEqual(retry.sent, false);
+        assert.match(retry.reason, /not sent again/);
+        assert.strictEqual(smtp.calls.length, 1);
+    });
+
+    test(`a dispatch that outlives its claim is never taken over, and its late success stands (${route.name})`, async (t) => {
+        const smtp = heldSmtp();
+        const { send, row, expire } = await routeFixture(t, route, smtp);
+        const first = send();
+        await smtp.begun(0);
+        await expire();                     // the first request is still dispatching, long past the claim's age
+        const retry = await Promise.race([send(), smtp.begun(1).then(() => 'dispatched again')]);
+        assert.notStrictEqual(retry, 'dispatched again', 'a claim that was handed to the transport must not be taken over');
+        assert.strictEqual(retry.sent, false);
+        smtp.answer(0, OK);
+        assert.strictEqual((await first).sent, true);
+        assert.strictEqual((await row()).sent, true, 'the late success is recorded');
+        assert.strictEqual((await send()).sent, true, 'and replayed');
+        assert.strictEqual(smtp.calls.length, 1);
+    });
+
+    test(`an expired attempt cannot release its successor's claim (${route.name})`, async (t) => {
+        const smtp = heldSmtp();
+        const { s, direct, send, row, expire } = await routeFixture(t, route, smtp);
+        // The first request stalls after it claimed the key, just before its next write (on this code, the mark that
+        // it is dispatching), long enough for its claim to expire.
+        const paused = deferred();
+        const resume = deferred();
+        let writes = 0;
+        const stalling = new Proxy(s.db, {
+            get(target, prop) {
+                if (prop === 'tx') {
+                    return async (fn) => {
+                        writes += 1;
+                        if (writes === 2) { paused.resolve(); await resume.promise; }
+                        return target.tx(fn);
+                    };
+                }
+                const value = Reflect.get(target, prop);
+                return typeof value === 'function' ? value.bind(target) : value;
+            },
+        });
+        const stale = direct({ db: stalling });
+        await Promise.race([paused.promise, smtp.begun(0)]);
+        await expire();
+        const successor = direct();
+        await Promise.race([successor, smtp.begun(smtp.calls.length)]);
+        assert.strictEqual(smtp.calls.length, 1, 'one dispatch at a time: the successor took over a claim that never dispatched');
+        resume.resolve();
+        const late = await Promise.race([stale, smtp.begun(1).then(() => 'dispatched again')]);
+        assert.notStrictEqual(late, 'dispatched again', 'the expired attempt must not dispatch');
+        assert.strictEqual(late.sent, false);
+        const claim = await row();
+        assert.deepStrictEqual([claim.sent, claim.transport], [false, 'dispatching'], "the successor's claim stands");
+        const waiting = claimSeen(s.db);
+        const third = send();
+        await Promise.race([waiting, smtp.begun(1)]);
+        assert.strictEqual(smtp.calls.length, 1, 'a third request waits on the successor instead of dispatching');
+        smtp.answer(0, OK);
+        assert.strictEqual((await successor).sent, true);
+        assert.strictEqual((await third).sent, true, 'and then replays its success');
+        assert.strictEqual(smtp.calls.length, 1);
+    });
+}
 
 test('a recorded refusal is re-attempted by the next retry; keys stay scoped to their inbox', async (t) => {
     let okNow = false;
@@ -493,6 +563,129 @@ test('a recorded refusal is re-attempted by the next retry; keys stay scoped to 
     await keyedReply(s, alice, otherLetter, 'reply:retry:1', 'other');
     assert.strictEqual(sent.length, 4, 'the same key on another inbox is its own send');
     assert.ok(helper.id !== other.id);
+});
+
+/**
+ * A loopback SMTP server for the real client: `mode` is 'ok' (250 after the message), 'drop-at-rcpt' (hangs up
+ * before any message text) or 'lost-ack' (takes the whole message, then hangs up without answering).
+ */
+async function loopbackSmtp() {
+    const state = { mode: 'ok', messages: 0 };
+    const server = net.createServer((socket) => {
+        let data = false;
+        let buffer = '';
+        socket.write('220 test ESMTP\r\n');
+        socket.on('error', () => {});
+        socket.on('data', (chunk) => {
+            buffer += chunk.toString('utf8');
+            if (data) {
+                if (!buffer.includes('\r\n.\r\n')) return;
+                data = false;
+                buffer = '';
+                state.messages += 1;
+                if (state.mode === 'lost-ack') return socket.destroy();
+                return socket.write('250 2.0.0 queued\r\n');
+            }
+            let at;
+            while ((at = buffer.indexOf('\r\n')) >= 0) {
+                const line = buffer.slice(0, at);
+                buffer = buffer.slice(at + 2);
+                const verb = line.slice(0, 4).toUpperCase();
+                if (verb === 'EHLO') socket.write('250 test\r\n');
+                else if (verb === 'RCPT' && state.mode === 'drop-at-rcpt') return socket.destroy();
+                else if (verb === 'DATA') { data = true; socket.write('354 go ahead\r\n'); return; }
+                else if (verb === 'QUIT') { socket.end('221 bye\r\n'); return; }
+                else socket.write('250 ok\r\n');
+            }
+        });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return { state, port: server.address().port, close: () => new Promise((r) => server.close(r)) };
+}
+
+test('the real SMTP client: a failure before the message text is retried, a lost acknowledgment is not', async (t) => {
+    const smtpServer = await loopbackSmtp();
+    const s = await boot({ env: { MAIL_SMTP_HOST: '127.0.0.1', MAIL_SMTP_PORT: String(smtpServer.port) } });
+    t.after(async () => { await s.close(); await smtpServer.close(); });
+    const { alice, letter } = await replyFixture(s, 'alice@openvibe.email');
+
+    smtpServer.state.mode = 'drop-at-rcpt';
+    const early = await keyedReply(s, alice, letter, 'reply:real:1');
+    assert.strictEqual(early.body.sent, false, early.text);
+    assert.strictEqual(smtpServer.state.messages, 0, 'no message text reached the server');
+    smtpServer.state.mode = 'ok';
+    const retried = await keyedReply(s, alice, letter, 'reply:real:1');
+    assert.strictEqual(retried.body.sent, true, 'a failure before the message was written is certain: the retry sends');
+    assert.strictEqual(smtpServer.state.messages, 1);
+
+    smtpServer.state.mode = 'lost-ack';
+    const lost = await keyedReply(s, alice, letter, 'reply:real:2');
+    assert.strictEqual(lost.body.sent, false, lost.text);
+    assert.strictEqual(smtpServer.state.messages, 2, 'the server took the whole message before it hung up');
+    smtpServer.state.mode = 'ok';
+    const again = await keyedReply(s, alice, letter, 'reply:real:2');
+    assert.strictEqual(again.body.sent, false);
+    assert.match(again.body.reason, /not sent again/);
+    assert.strictEqual(smtpServer.state.messages, 2, 'the retry after a lost acknowledgment sent nothing');
+});
+
+test('a managed reply checks the sending domain with the real resolvers when no test hook is passed', async (t) => {
+    const smtp = fakeSmtp();
+    const s = await boot({ smtp, env: { MAIL_OUTBOUND: 'on', MAIL_PROVIDER_KEK: 'test-only-key' } });
+    const realTxt = dnsPromises.resolveTxt;
+    const asked = [];
+    let published = true;
+    dnsPromises.resolveTxt = async (host) => {
+        asked.push(host);
+        return published && host === 'selector._domainkey.openvibe.email' ? [['v=DKIM1; k=rsa; p=test']] : [];
+    };
+    t.after(async () => { dnsPromises.resolveTxt = realTxt; await s.close(); });
+    await seedManaged(s);
+    const { alice, letter } = await replyFixture(s, 'dana@example.net');
+
+    // The production route passes no lookups: the provider's domain check must still ask DNS, and send when it holds.
+    const verified = await s.post('/internal/mail/agents/helper/reply', { ...asActor(s, alice), json: { message_id: letter.id, body: 'Noted.' } });
+    assert.ok(asked.includes('selector._domainkey.openvibe.email'), 'the DKIM record was looked up in DNS');
+    assert.strictEqual(verified.status, 200, verified.text);
+    assert.strictEqual(verified.body.sent, true);
+    assert.strictEqual(smtp.sent.length, 1);
+
+    // The same check refuses when DNS does not hold the record: nothing is handed to the provider.
+    published = false;
+    asked.length = 0;
+    const unverified = await s.post('/internal/mail/agents/helper/reply', { ...asActor(s, alice), json: { message_id: letter.id, body: 'Noted.' } });
+    assert.ok(asked.includes('selector._domainkey.openvibe.email'));
+    assert.strictEqual(unverified.body.sent, false);
+    assert.strictEqual(smtp.sent.length, 1, 'an unverified domain sends nothing');
+});
+
+test('an explicit idempotency key that is empty or malformed is refused before anything is sent', async (t) => {
+    const smtp = fakeSmtp();
+    const s = await boot({ smtp });
+    t.after(() => s.close());
+    const { alice, helper, letter } = await replyFixture(s, 'alice@openvibe.email');
+    for (const key of ['', ' ', 'has space', 'x'.repeat(201), 'ключ', 'line\nbreak', null, 0, 42, true, false, {}, [], ['reply:1']]) {
+        const out = await s.post('/internal/mail/agents/helper/reply', { ...asActor(s, alice), json: { message_id: letter.id, body: 'Noted.', idempotency_key: key } });
+        assert.strictEqual(out.status, 422, `${JSON.stringify(key)}: ${out.text}`);
+        assert.strictEqual(out.body.code, 'mail.reply.bad_idempotency_key');
+    }
+    assert.strictEqual(smtp.sent.length, 0, 'no malformed key reached a transport');
+    assert.strictEqual(await s.db.value('SELECT count(*)::int FROM mail_sent_mail WHERE inbox_id = $1', [helper.id]), 0);
+
+    // sendReply holds the same line for any other caller.
+    for (const key of ['', 'has space', 'x'.repeat(201), 7, {}]) {
+        const out = await sendReply({ db: s.db, config: s.config, inbox: helper, owner: alice.subject, to: 'alice@openvibe.email', body: 'Noted.', idempotencyKey: key, smtp });
+        assert.strictEqual(out.sent, false, JSON.stringify(key));
+        assert.match(out.reason, /idempotency key/);
+    }
+    assert.strictEqual(smtp.sent.length, 0);
+
+    // A well-formed key of the full length sends; an omitted key keeps the unkeyed behaviour.
+    const longest = await s.post('/internal/mail/agents/helper/reply', { ...asActor(s, alice), json: { message_id: letter.id, body: 'Noted.', idempotency_key: `helper:${'k'.repeat(193)}` } });
+    assert.strictEqual(longest.status, 200, longest.text);
+    const omitted = await s.post('/internal/mail/agents/helper/reply', { ...asActor(s, alice), json: { message_id: letter.id, body: 'Noted.' } });
+    assert.strictEqual(omitted.status, 200, omitted.text);
+    assert.strictEqual(smtp.sent.length, 2);
 });
 
 test('the body is never in a log line', async (t) => {

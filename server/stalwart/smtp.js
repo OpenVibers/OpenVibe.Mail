@@ -117,11 +117,14 @@ function upgrade(socket) {
 
 /**
  * Send one already-built message. `from` and `to` are bare addresses; `message` is the full RFC 5322 text with CRLF
- * line endings. Answers { ok, code, reason } and never throws for a refusal: the caller reads the answer.
+ * line endings. Answers { ok, code, reason, written } and never throws for a refusal: the caller reads the answer.
+ * `written` says whether the message text was handed to the server: when it was not, a failure is certain to have
+ * sent nothing; when it was and no refusal code came back, the message may have been taken (a lost acknowledgment).
  *
  *   opts: host, port, secure (TLS from the start), starttls (upgrade when offered), user, password, timeoutMs
  */
 async function sendMessage(opts, { from, to, message }) {
+    let written = false;
     try {
         return await session({ ...opts, secure: Boolean(opts.secure) }, async (socket, state, features) => {
             let link = socket;
@@ -152,16 +155,17 @@ async function sendMessage(opts, { from, to, message }) {
             linkState.stage = 'body';
             // Dot-stuffing (RFC 5321 §4.5.2): a line that starts with '.' gets one more.
             const body = String(message).replace(/\r\n/g, '\n').split('\n').map((l) => (l.startsWith('.') ? `.${l}` : l)).join('\r\n');
+            written = true;
             link.write(`${body}\r\n.\r\n`);
             const accepted = await readReply(link, linkState);
             if (accepted.code !== 250) {
-                return { ok: false, code: accepted.code, reason: String(accepted.lines.slice(-1)[0] || '').slice(4).trim().slice(0, 300) || 'the mail server refused the message' };
+                return { ok: false, code: accepted.code, reason: String(accepted.lines.slice(-1)[0] || '').slice(4).trim().slice(0, 300) || 'the mail server refused the message', written };
             }
-            return { ok: true, code: accepted.code, reason: null };
+            return { ok: true, code: accepted.code, reason: null, written };
         });
     } catch (err) {
         const reason = String((err && err.message) || err).slice(0, 300);
-        return { ok: false, code: Number(err && err.code) || 0, reason };
+        return { ok: false, code: Number(err && err.code) || 0, reason, written };
     }
 }
 

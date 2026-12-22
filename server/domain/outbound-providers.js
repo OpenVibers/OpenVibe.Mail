@@ -232,7 +232,7 @@ async function sendWithFailover({ db, config, from, to, message, kind = 'person'
     for (let attempt = 0; attempt < max; attempt += 1) {
         const route = await choose({ db, config, now, fromDomain: domain(from), toDomain: domain(to), toAddress: to, kind, exclude: excluded, fetchImpl, lookupTxt, lookupMx });
         if (route && route.suppressed) return { ok: false, suppressed: true, code: 550, reason: 'This address is suppressed after a hard bounce or complaint.' };
-        if (!route) return { ok: false, code: 0, reason: 'No enabled provider can send from this verified domain within its free allowance, rate limit, and monthly budget.' };
+        if (!route) return { ok: false, code: 0, uncertain: false, reason: 'No enabled provider can send from this verified domain within its free allowance, rate limit, and monthly budget.' };
         let result = route.adapter === 'smtp'
             ? await (smtp || require('../stalwart/smtp')).sendMessage(route, { from, to, message })
             : await adapters.send({ route, from, to, message, fetchImpl });
@@ -243,7 +243,7 @@ async function sendWithFailover({ db, config, from, to, message, kind = 'person'
         if (!result || !result.transient || result.uncertain) return { ...(result || {}), ok: false, route };
         excluded.push(route.providerId);
     }
-    return { ok: false, code: 0, reason: 'Every eligible provider temporarily refused this message.', transient: true };
+    return { ok: false, code: 0, reason: 'Every eligible provider temporarily refused this message.', transient: true, uncertain: false };
 }
 
 module.exports = { validate, list, save, remove, choose, sendWithFailover, recordOutcome, isSuppressed, publicProvider, keyFrom, seal, open };

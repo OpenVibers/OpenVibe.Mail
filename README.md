@@ -135,6 +135,10 @@ The agent's system then acts on the event. It reads the whole letter in plain te
 (loopback, first-party service token, the person named in `X-OV-Subject`), and answers through `mail.agent.reply`:
 the reply is sent **from the agent's address**, to the sender of the letter and to nobody else, plain text, with
 `In-Reply-To`/`References` read from the letter itself. Every send is recorded in `mail_sent_mail` with its outcome.
+An optional `idempotency_key` (1–200 of `A-Z a-z 0-9 : . _ -`; anything else sent is a `422
+mail.reply.bad_idempotency_key` before any send) makes retries of one reply send at most once: the key is claimed
+before dispatch, a recorded success is replayed, only a confirmed refusal is attempted again, and a reply the mail
+server took without confirming (a lost acknowledgment) is never sent again automatically.
 
 **Outbound is not ours yet.** A reply goes only to one of the owner's own `openvibe.email` addresses — their
 mailbox, a mask, a burner — which is local delivery on our own server, no packet off the host. Sending to anyone
