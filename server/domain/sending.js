@@ -59,7 +59,27 @@ const BAD_KEY = 'An idempotency key is 1 to 200 letters, digits or : . _ - chara
 const IN_FLIGHT = 'A reply with this key is already being sent; retry shortly.';
 const UNCERTAIN = 'An earlier attempt with this key was not confirmed by the mail server and may have gone out, so it is not sent again.';
 
-const notSent = (reason) => ({ sent: false, message_id: null, rfc_message_id: null, reason });
+const UNCONFIRMED = 'The mail server did not confirm the reply, so it may have gone out';
+
+/**
+ * What a reply that was not confirmed as sent IS, as a stable `code` beside mail.agent-reply-result@1, so a caller
+ * never has to read English and never mistakes "may have gone out" for "did not go out":
+ *
+ *   * refused     — nothing went out: the mail server or Mail itself refused it for certain. Safe to try again.
+ *   * unconfirmed — the transport took it and never confirmed (a lost acknowledgment, or an earlier attempt with this
+ *                   key that did that): it may have gone out, so it must not be presented as refused nor resent.
+ *   * in_progress — another request with this key is still sending it; its outcome is not known yet.
+ *   * outbound_closed / bad_idempotency_key — nothing was sent, for those reasons.
+ */
+const REPLY_CODES = Object.freeze({
+    refused: 'mail.reply.refused',
+    unconfirmed: 'mail.reply.unconfirmed',
+    inProgress: 'mail.reply.in_progress',
+    outboundClosed: 'mail.outbound_closed',
+    badKey: 'mail.reply.bad_idempotency_key',
+});
+
+const notSent = (reason, code) => ({ sent: false, message_id: null, rfc_message_id: null, reason: String(reason).slice(0, 300), code });
 
 /**
  * Did the transport definitely NOT take the reply? Only then may a keyed reply be attempted again. A mail server's
@@ -128,7 +148,9 @@ const isLocal = (recipient, config) => reply.isLocalAddress(recipient, config.ad
 
 /**
  * Send one reply FROM an agent's inbox and record it. Answers mail.agent-reply-result@1:
- * { sent, message_id, rfc_message_id, reason }. `sent` is what the mail server answered — never "delivered".
+ * { sent, message_id, rfc_message_id, reason }. `sent` is what the mail server answered — never "delivered". A
+ * reply that was not confirmed as sent also carries `code` (REPLY_CODES): refused (nothing went out) is never
+ * confused with unconfirmed (it may have gone out) or in_progress (another request is still sending it).
  *
  *   { db, config, inbox, owner, to, body, subject, inReplyTo, references, messageId, idempotencyKey, agentName, now, lookups }
  * `idempotencyKey` (optional, isIdempotencyKey) makes retries of one logical reply send at most once.
@@ -139,8 +161,8 @@ async function sendReply({ db, config, inbox, owner, to, body, subject = null, i
     const mailer = smtp || require('../stalwart/smtp');
     const recipient = String(to || '').trim().toLowerCase();
     const from = inbox.address;
-    if (!recipient) return { sent: false, message_id: null, rfc_message_id: null, reason: 'A reply needs someone to go to.' };
-    if (recipient === from.toLowerCase()) return { sent: false, message_id: null, rfc_message_id: null, reason: 'An agent does not answer itself.' };
+    if (!recipient) return notSent('A reply needs someone to go to.', REPLY_CODES.refused);
+    if (recipient === from.toLowerCase()) return notSent('An agent does not answer itself.', REPLY_CODES.refused);
 
     const domain = String(from).slice(from.lastIndexOf('@') + 1);
     // Idempotent retry (the caller's stable key, e.g. a fabric work key). An explicit key must be well formed: a
@@ -148,7 +170,7 @@ async function sendReply({ db, config, inbox, owner, to, body, subject = null, i
     // caller that omits the key keeps the unkeyed behaviour. The RFC Message-ID is derived from the key and the key
     // is claimed BEFORE dispatch (claimKeyed), so overlapping retries send once on every route, a retry after a
     // crash-after-send replays the recorded success, and only a confirmed refusal is ever attempted again.
-    if (idempotencyKey !== null && idempotencyKey !== undefined && !isIdempotencyKey(idempotencyKey)) return notSent(BAD_KEY);
+    if (idempotencyKey !== null && idempotencyKey !== undefined && !isIdempotencyKey(idempotencyKey)) return notSent(BAD_KEY, REPLY_CODES.badKey);
     const keyed = Boolean(idempotencyKey && !messageId);
     let rfcMessageId = messageId || reply.newMessageId(domain);
     let attempt = null;
@@ -156,8 +178,8 @@ async function sendReply({ db, config, inbox, owner, to, body, subject = null, i
         rfcMessageId = `${crypto.createHash('sha256').update(`${inbox.id}\0${idempotencyKey}`).digest('hex')}@${domain}`;
         const claim = await claimKeyed({ db, inbox, owner, recipient, subject, bareId: reply.bare(rfcMessageId) });
         if (claim.kind === 'done') return claim.result;
-        if (claim.kind === 'uncertain') return notSent(UNCERTAIN);
-        if (claim.kind === 'pending') return notSent(IN_FLIGHT);
+        if (claim.kind === 'uncertain') return notSent(UNCERTAIN, REPLY_CODES.unconfirmed);
+        if (claim.kind === 'pending') return notSent(IN_FLIGHT, REPLY_CODES.inProgress);
         attempt = claim.attempt;
     }
     const bareId = reply.bare(rfcMessageId);
@@ -177,7 +199,7 @@ async function sendReply({ db, config, inbox, owner, to, body, subject = null, i
                 UPDATE mail_sent_mail SET transport = 'dispatching', created_at = now()
                 WHERE inbox_id = ${inbox.id} AND rfc_message_id = ${bareId} AND attempt = ${attempt} AND transport = 'pending' AND NOT sent
                 RETURNING inbox_id`));
-            if (!mine) return notSent(IN_FLIGHT);
+            if (!mine) return notSent(IN_FLIGHT, REPLY_CODES.inProgress);
         }
         try {
             if (route.providerManaged) {
@@ -208,6 +230,9 @@ async function sendReply({ db, config, inbox, owner, to, body, subject = null, i
     // NOTHING as before.
     const reason = outcome.reason ? String(outcome.reason).slice(0, 300) : null;
     const transport = route ? route.kind : 'none';
+    // Refused for certain, or taken and never confirmed? The same test settles the keyed claim and labels the answer,
+    // so what the caller is told and what a retry will do never disagree (keyed or not).
+    const refused = !outcome.ok && confirmedRefusal(outcome);
     await db.tx(async (t) => {
         if (!keyed) {
             await t.exec(sql`
@@ -221,17 +246,15 @@ async function sendReply({ db, config, inbox, owner, to, body, subject = null, i
                 WHERE inbox_id = ${inbox.id} AND rfc_message_id = ${bareId}`);
         } else {
             await t.exec(sql`
-                UPDATE mail_sent_mail SET reason = ${reason}, transport = ${transport}, uncertain = ${!confirmedRefusal(outcome)}
+                UPDATE mail_sent_mail SET reason = ${reason}, transport = ${transport}, uncertain = ${!refused}
                 WHERE inbox_id = ${inbox.id} AND rfc_message_id = ${bareId} AND attempt = ${attempt} AND NOT sent`);
         }
     });
 
-    return {
-        sent: Boolean(outcome.ok),
-        message_id: null,
-        rfc_message_id: outcome.ok ? bareId : null,
-        reason: outcome.ok ? null : String(outcome.reason || 'The mail server refused the reply.').slice(0, 300),
-    };
+    if (outcome.ok) return { sent: true, message_id: null, rfc_message_id: bareId, reason: null };
+    if (outcome.reason === OUTBOUND_CLOSED) return notSent(OUTBOUND_CLOSED, REPLY_CODES.outboundClosed);
+    if (refused) return notSent(outcome.reason || 'The mail server refused the reply.', REPLY_CODES.refused);
+    return notSent(`${UNCONFIRMED}${outcome.reason ? `: ${outcome.reason}` : '.'}`, REPLY_CODES.unconfirmed);
 }
 
-module.exports = { sendReply, routeFor, canSendTo, isLocal, isIdempotencyKey, OUTBOUND_CLOSED };
+module.exports = { sendReply, routeFor, canSendTo, isLocal, isIdempotencyKey, OUTBOUND_CLOSED, REPLY_CODES };

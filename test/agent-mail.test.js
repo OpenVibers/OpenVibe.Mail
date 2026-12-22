@@ -449,6 +449,7 @@ for (const route of ROUTES) {
         smtp.answer(1, OK);
         const [r1, r2] = await Promise.all([first, second]);
         assert.strictEqual(r1.sent, false, 'the first attempt was refused');
+        assert.strictEqual(r1.code, 'mail.reply.refused', 'a certain refusal says so');
         assert.strictEqual(r2.sent, true, 'the retry took over and sent');
         assert.strictEqual((await row()).sent, true, 'the recorded success stands');
         const third = await send();
@@ -464,11 +465,13 @@ for (const route of ROUTES) {
         smtp.answer(0, LOST_ACK);           // the letter may have gone: the server never confirmed either way
         const r1 = await first;
         assert.strictEqual(r1.sent, false);
+        assert.strictEqual(r1.code, 'mail.reply.unconfirmed', 'a lost acknowledgment is unknown, never a refusal');
         const retry = await Promise.race([send(), smtp.begun(1).then(() => 'dispatched again')]);
         assert.notStrictEqual(retry, 'dispatched again', 'a retry after a lost acknowledgment must not send a second letter');
         const settled = await row();
         assert.deepStrictEqual([settled.sent, settled.uncertain, settled.transport], [false, true, route.kind], 'recorded as uncertain');
         assert.strictEqual(retry.sent, false);
+        assert.strictEqual(retry.code, 'mail.reply.unconfirmed', 'the replay stays unknown');
         assert.match(retry.reason, /not sent again/);
         assert.strictEqual(smtp.calls.length, 1);
     });
@@ -520,6 +523,7 @@ for (const route of ROUTES) {
         const late = await Promise.race([stale, smtp.begun(1).then(() => 'dispatched again')]);
         assert.notStrictEqual(late, 'dispatched again', 'the expired attempt must not dispatch');
         assert.strictEqual(late.sent, false);
+        assert.strictEqual(late.code, 'mail.reply.in_progress', 'its successor is still sending: not refused, not unknown');
         const claim = await row();
         assert.deepStrictEqual([claim.sent, claim.transport], [false, 'dispatching'], "the successor's claim stands");
         const waiting = claimSeen(s.db);
@@ -627,6 +631,47 @@ test('the real SMTP client: a failure before the message text is retried, a lost
     assert.strictEqual(again.body.sent, false);
     assert.match(again.body.reason, /not sent again/);
     assert.strictEqual(smtpServer.state.messages, 2, 'the retry after a lost acknowledgment sent nothing');
+});
+
+test('receipt status distinguishes unknown and refusal', async (t) => {
+    // agent-mail::receipt-status-distinguishes-unknown-and-refusal. A refused reply (nothing went out) and an
+    // unconfirmed one (the server took it and never answered: it may have gone out) must not look alike to the
+    // caller, keyed or not, through the real SMTP client and a stand-in transport alike.
+    const smtpServer = await loopbackSmtp();
+    const s = await boot({ env: { MAIL_SMTP_HOST: '127.0.0.1', MAIL_SMTP_PORT: String(smtpServer.port) } });
+    t.after(async () => { await s.close(); await smtpServer.close(); });
+    const { alice, letter } = await replyFixture(s, 'alice@openvibe.email');
+    const unkeyed = () => s.post('/internal/mail/agents/helper/reply', { ...asActor(s, alice), json: { message_id: letter.id, body: 'Noted.' } });
+    const receipt = (r) => [r.status, r.body.sent, r.body.code];
+
+    smtpServer.state.mode = 'drop-at-rcpt';
+    const refused = await keyedReply(s, alice, letter, 'reply:status:1');
+    assert.deepStrictEqual(receipt(refused), [502, false, 'mail.reply.refused'], refused.text);
+    assert.deepStrictEqual(receipt(await unkeyed()), [502, false, 'mail.reply.refused']);
+
+    smtpServer.state.mode = 'lost-ack';
+    const unknown = await keyedReply(s, alice, letter, 'reply:status:2');
+    assert.deepStrictEqual(receipt(unknown), [504, false, 'mail.reply.unconfirmed'], unknown.text);
+    assert.match(unknown.body.reason, /may have gone out/);
+    const unknownUnkeyed = await unkeyed();
+    assert.deepStrictEqual(receipt(unknownUnkeyed), [504, false, 'mail.reply.unconfirmed'], unknownUnkeyed.text);
+
+    smtpServer.state.mode = 'ok';
+    const replay = await keyedReply(s, alice, letter, 'reply:status:2');
+    assert.deepStrictEqual(receipt(replay), [504, false, 'mail.reply.unconfirmed'], 'a replay of an unknown send stays unknown');
+    assert.strictEqual(smtpServer.state.messages, 2, 'and sends nothing');
+    const sent = await keyedReply(s, alice, letter, 'reply:status:1');
+    assert.deepStrictEqual(receipt(sent), [200, true, undefined], 'the refused key is attempted again and sends');
+    assert.strictEqual(smtpServer.state.messages, 3);
+
+    // A transport answer with a refusal code is refused; one with neither a code nor a "not written" mark is unknown.
+    for (const [outcome, expected] of [[REFUSED, [502, false, 'mail.reply.refused']], [LOST_ACK, [504, false, 'mail.reply.unconfirmed']]]) {
+        const stand = await boot({ smtp: { sendMessage: async () => outcome } });
+        t.after(() => stand.close());
+        const fx = await replyFixture(stand, 'alice@openvibe.email');
+        const answer = await keyedReply(stand, fx.alice, fx.letter, 'reply:status:stand');
+        assert.deepStrictEqual(receipt(answer), expected, answer.text);
+    }
 });
 
 test('a managed reply checks the sending domain with the real resolvers when no test hook is passed', async (t) => {

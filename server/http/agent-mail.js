@@ -199,12 +199,19 @@ function mountAgentMail(app, { db, config, stalwart, principal, keys, smtp = nul
             now,
             smtp,
         });
-        // "Outbound is closed" is not a failure of the agent's answer: the agent's system parks it for the person's
-        // decision instead. A stable status and code say so, so no caller has to read English to know.
-        if (!result.sent && result.reason === sending.OUTBOUND_CLOSED) {
-            return res.status(409).json({ ...result, code: 'mail.outbound_closed' });
-        }
-        return res.status(result.sent ? 200 : 502).json(result);
+        // A stable status and code say what happened, so no caller has to read English to know:
+        //   * 200 sent; 409 mail.outbound_closed — not a failure of the agent's answer, the person decides instead;
+        //   * 502 mail.reply.refused — nothing went out, a retry may send it;
+        //   * 504 mail.reply.unconfirmed — the mail server took it and never confirmed: it may have gone out, so it is
+        //     neither shown as refused nor sent again;
+        //   * 409 mail.reply.in_progress — another request with this key is still sending it; ask again shortly.
+        if (result.sent) return res.status(200).json(result);
+        const { REPLY_CODES } = sending;
+        const status = result.code === REPLY_CODES.unconfirmed ? 504
+            : result.code === REPLY_CODES.outboundClosed || result.code === REPLY_CODES.inProgress ? 409
+                : result.code === REPLY_CODES.badKey ? 422
+                    : 502;
+        return res.status(status).json({ ...result, code: result.code || REPLY_CODES.refused });
     }));
 
     /**
