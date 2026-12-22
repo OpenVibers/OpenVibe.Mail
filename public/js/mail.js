@@ -44,26 +44,33 @@
         stop();
         var paint = function () {
             var ms = Date.parse(b.expires_at) - Date.now();
-            if (ms <= 0) { expire(); return; }
+            if (ms <= 0) { expire(false); return; }
             var m = Math.floor(ms / 60000), s = Math.floor((ms % 60000) / 1000);
             left.textContent = m + ':' + (s < 10 ? '0' : '') + s + ' left';
         };
         paint();
         tick = setInterval(paint, 1000);
         var ask = function () {
-            if (document.hidden || !current) return;
+            if (document.hidden || current !== b) return;
             var headers = { Accept: 'application/json' };
             if (b.token) headers['x-mail-burner-token'] = b.token;
             fetch('/api/v1/burners/' + encodeURIComponent(b.id) + '/code', { headers: headers, credentials: 'same-origin' })
                 .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, j: j }; }); })
                 .then(function (res) {
+                    // An answer about an address this page no longer shows (it expired here, or another took its
+                    // place while the request was out) changes nothing: a late 410 or code for A must not touch B.
+                    if (current !== b) return;
                     if (res.ok && res.j && res.j.code) {
                         codeText.textContent = res.j.code;
                         codeFrom.textContent = (res.j.from ? 'From ' + res.j.from : 'Arrived') + (res.j.received_at ? ' at ' + new Date(res.j.received_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '');
                         codeBox.hidden = false;
                         wait.hidden = true;
+                    } else if (res.status === 410) {
+                        // The server says its time is up (this device's clock may run slow). Its mail is called
+                        // deleted only when the server says the purge has finished with it.
+                        expire(res.j && res.j.purged === true);
                     } else if (res.status === 404 && res.j && res.j.code !== 'mail.no_code') {
-                        expire();
+                        expire(false);
                     }
                 })
                 .catch(function () {});
@@ -71,14 +78,18 @@
         ask();
         poll = setInterval(ask, 4000);
     }
-    function expire() {
+    // `purged` is true only when the server has said the address's mail is deleted. This device's clock, a 404 or a
+    // 410 with the purge still to run cannot say that: the mail is out of reach, and its deletion is still to come.
+    function expire(purged) {
         stop();
         forget();
         current = null;
         box.hidden = true;
         start.hidden = false;
         start.querySelector('button').textContent = 'Get another 10-minute address';
-        say('That address has expired, and its mail is deleted.');
+        say(purged === true
+            ? 'That address has expired, and its mail is deleted.'
+            : 'That address has expired. Its mail can no longer be read, and it will be deleted.');
     }
 
     start.querySelector('button').addEventListener('click', function () {

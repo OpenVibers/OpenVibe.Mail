@@ -20,7 +20,7 @@ const { ids } = require('openvibe-contracts');
 const { burnerAddress } = require('./addresses');
 const { ensureOwnerMailbox } = require('./mailboxes');
 const { countLiveBurners, countLiveAnonBurners, lockAnonBurners, bump } = require('./limits');
-const { listForAddress, observe } = require('./messages');
+const { summary, observe } = require('./messages');
 const { extractCode } = require('../stalwart/code');
 
 const EXPIRIES = {
@@ -164,6 +164,22 @@ function stateOf(row, now = () => Date.now()) {
     return 'live';
 }
 
+/**
+ * Thrown when a burner's time runs out while it is being read. Its expiry is the last word: what was read on the way
+ * is dropped, not served, and nothing more is read. The route answers 410 mail.burner_expired.
+ */
+function expiredError() {
+    const err = new Error('the burner has expired');
+    err.code = 'mail.burner_expired';
+    err.status = 410;
+    return err;
+}
+
+/** Stop the read here when the burner has expired by now. */
+function assertLive(burner, now) {
+    if (stateOf(burner, now) === 'expired') throw expiredError();
+}
+
 /** One burner, whoever's it is. The caller decides what it may do with it. */
 async function findBurner({ db, id }) {
     const row = await db.maybe(sql`
@@ -203,14 +219,17 @@ async function mailboxOf({ burner }) {
  * seen the burner's one message it writes the time down, the address leaves the directory view, and the mail
  * server is told to forget what it cached: the next letter bounces.
  */
-async function consumeIfFirstOnly({ db, stalwart, burner, messages = [] }) {
+async function consumeIfFirstOnly({ db, stalwart, burner, messages = [], now = () => Date.now() }) {
     if (!burner || !burner.first_message_only || burner.first_message_at) return false;
     if (!messages.length) return false;
+    // An expired burner is expired, not "used": its row is left for the purge as it is.
     const row = await db.maybe(sql`
         UPDATE mail_burners SET first_message_at = now()
          WHERE id = ${burner.id} AND first_message_at IS NULL
-        RETURNING id`);
+           AND expires_at > ${new Date(now()).toISOString()}
+        RETURNING id, first_message_at`);
     if (!row) return false;
+    burner.first_message_at = row.first_message_at;
     if (stalwart) {
         try {
             await stalwart.invalidateCaches();
@@ -221,21 +240,19 @@ async function consumeIfFirstOnly({ db, stalwart, burner, messages = [] }) {
     return true;
 }
 
-/** The messages sent to a burner, newest first. The whole account belongs to this one burner. */
-async function burnerMessages({ db, stalwart, events, burner, limit = 20 }) {
+/**
+ * The messages sent to a burner, newest first. The whole account belongs to this one burner, so it is read with no
+ * recipient matching. The expiry is checked before the mail server is asked and again before anything it answered is
+ * written down or returned: a burner that expires during the read throws mail.burner_expired.
+ */
+async function burnerMessages({ db, stalwart, events, burner, limit = 20, now = () => Date.now() }) {
+    assertLive(burner, now);
     const mailbox = await mailboxOf({ burner });
-    const messages = await listForAddress({
-        db,
-        stalwart,
-        events,
-        owner: burner.owner_subject || null,
-        address: burner.address,
-        mailbox,
-        recipient: null,
-        limit,
-    });
-    await consumeIfFirstOnly({ db, stalwart, burner, messages });
-    return messages;
+    const messages = await stalwart.listMessages({ mailboxAddress: mailbox, recipient: null, limit });
+    assertLive(burner, now);
+    await observe({ db, events, owner: burner.owner_subject || null, address: burner.address, messages });
+    await consumeIfFirstOnly({ db, stalwart, burner, messages, now });
+    return messages.map(summary);
 }
 
 /**
@@ -244,17 +261,22 @@ async function burnerMessages({ db, stalwart, events, burner, limit = 20 }) {
  * The body is fetched, read by the extractor and dropped: it is never written down, never logged and never sent
  * anywhere. A message without a code gives no code.
  */
-async function burnerCode({ db, stalwart, events, burner }) {
+async function burnerCode({ db, stalwart, events, burner, now = () => Date.now() }) {
+    assertLive(burner, now);
     const mailbox = await mailboxOf({ burner });
     if (!mailbox) return null;
     // No recipient filtering: the account is the burner. A sender's To/Cc/Delivered-To cannot choose another
     // burner's mailbox, and the account is never shared with another address.
     const messages = await stalwart.listMessages({ mailboxAddress: mailbox, limit: 5 });
+    assertLive(burner, now);
     if (!messages.length) return null;
     await observe({ db, events, owner: burner.owner_subject || null, address: burner.address, messages });
-    await consumeIfFirstOnly({ db, stalwart, burner, messages });
+    await consumeIfFirstOnly({ db, stalwart, burner, messages, now });
     for (const message of messages) {
+        // Every body fetch is a read of the burner's mail: none after its expiry, and none served from after it.
+        assertLive(burner, now);
         const body = await stalwart.messageBody({ mailboxAddress: mailbox, id: message.id });
+        assertLive(burner, now);
         const found = extractCode({ subject: message.subject, text: body.text, html: body.html });
         if (found) {
             return {
@@ -275,6 +297,7 @@ module.exports = {
     listBurners,
     listBurnerRows,
     stateOf,
+    expiredError,
     findBurner,
     authorizeBurner,
     mailboxOf,
