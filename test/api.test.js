@@ -225,6 +225,79 @@ test('an expired burner not yet purged answers 410 and reads none of its mail', 
     assert.strictEqual(theirs.body.code, 'mail.not_found');
 });
 
+/** The burner's time runs out (or the purge removes it) while the mail server is answering `method`. */
+function duringRead(s, method, change) {
+    const real = s.mail[method].bind(s.mail);
+    let armed = null;
+    s.mail[method] = async (...args) => {
+        const out = await real(...args);
+        if (armed) { const id = armed; armed = null; await change(id); }
+        return out;
+    };
+    return { arm: (id) => { armed = id; } };
+}
+
+test('a burner that expires during the read serves nothing it read', async (t) => {
+    const s = await boot();
+    t.after(() => s.close());
+    const { sql } = require('openvibe-sdk/db');
+    const expire = (id) => s.db.exec(sql`UPDATE mail_burners SET expires_at = now() - interval '1 second' WHERE id = ${id}`);
+    const purge = (id) => s.db.exec(sql`DELETE FROM mail_burners WHERE id = ${id}`);
+    const cases = [
+        { what: 'code', method: 'listMessages', change: expire },
+        { what: 'code', method: 'messageBody', change: expire },
+        { what: 'code', method: 'messageBody', change: purge },
+        { what: 'messages', method: 'listMessages', change: expire },
+    ];
+    for (const c of cases) {
+        const label = `${c.what}, ${c.change === purge ? 'purged' : 'expired'} during ${c.method}`;
+        const made = await s.post('/api/v1/burners', { json: { expires: '10m' } });
+        s.mail.deliver({
+            mailboxAddress: made.body.burner.address,
+            to: made.body.burner.address,
+            subject: 'Your verification code',
+            text: 'Your verification code is 918273.',
+        });
+        const real = s.mail[c.method];
+        duringRead(s, c.method, c.change).arm(made.body.burner.id);
+        const got = await s.get(`/api/v1/burners/${made.body.burner.id}/${c.what}`, { token: made.body.token });
+        s.mail[c.method] = real;
+        assert.strictEqual(got.status, 410, `${label}: the address is gone`);
+        assert.strictEqual(got.body.code, 'mail.burner_expired', label);
+        assert.strictEqual(got.body.state, 'expired', label);
+        assert.strictEqual(got.body.expires_at && typeof got.body.expires_at, 'string', label);
+        assert.ok(!got.text.includes('918273'), `${label}: no code`);
+        assert.ok(!got.text.includes('Your verification code'), `${label}: no subject`);
+    }
+});
+
+test('no code says the state after the read, never one the answer contradicts', async (t) => {
+    const s = await boot();
+    t.after(() => s.close());
+    const alice = s.network.addUser('alice');
+
+    // A burner for one message takes a letter with no code: it is used now and will get none.
+    const once = await s.post('/api/v1/burners', { as: alice, json: { expires: '1h', first_message_only: true } });
+    s.mail.deliver({ mailboxAddress: once.body.burner.address, to: once.body.burner.address, subject: 'Welcome', text: 'Thanks for joining.' });
+    const used = await s.get(`/api/v1/burners/${once.body.burner.id}/code`, { as: alice });
+    assert.strictEqual(used.status, 404);
+    assert.strictEqual(used.body.code, 'mail.no_code');
+    assert.strictEqual(used.body.state, 'consumed', 'the read that used it says so');
+    assert.doesNotMatch(used.body.detail, /yet/, 'a used address is not still waiting');
+    const again = await s.get(`/api/v1/burners/${once.body.burner.id}/code`, { as: alice });
+    assert.strictEqual(again.body.state, 'consumed');
+
+    // An empty burner whose time runs out during the read is expired (410), not "no code yet" with state expired.
+    const empty = await s.post('/api/v1/burners', { json: { expires: '10m' } });
+    const { sql } = require('openvibe-sdk/db');
+    duringRead(s, 'listMessages', (id) => s.db.exec(sql`UPDATE mail_burners SET expires_at = now() - interval '1 second' WHERE id = ${id}`))
+        .arm(empty.body.burner.id);
+    const late = await s.get(`/api/v1/burners/${empty.body.burner.id}/code`, { token: empty.body.token });
+    assert.strictEqual(late.status, 410);
+    assert.strictEqual(late.body.code, 'mail.burner_expired');
+    assert.strictEqual(late.body.state, 'expired');
+});
+
 test('an agent gets an inbox, and the messages sent to it', async (t) => {
     const s = await boot();
     t.after(() => s.close());

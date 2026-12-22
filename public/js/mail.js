@@ -51,12 +51,15 @@
         paint();
         tick = setInterval(paint, 1000);
         var ask = function () {
-            if (document.hidden || !current) return;
+            if (document.hidden || current !== b) return;
             var headers = { Accept: 'application/json' };
             if (b.token) headers['x-mail-burner-token'] = b.token;
             fetch('/api/v1/burners/' + encodeURIComponent(b.id) + '/code', { headers: headers, credentials: 'same-origin' })
                 .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, j: j }; }); })
                 .then(function (res) {
+                    // An answer about an address this page no longer shows (it expired here, or another took its
+                    // place while the request was out) changes nothing: a late 410 or code for A must not touch B.
+                    if (current !== b) return;
                     if (res.ok && res.j && res.j.code) {
                         codeText.textContent = res.j.code;
                         codeFrom.textContent = (res.j.from ? 'From ' + res.j.from : 'Arrived') + (res.j.received_at ? ' at ' + new Date(res.j.received_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '');

@@ -283,8 +283,14 @@ function createApi({ db, config, stalwart, events, principal, log = console, smt
         });
     }
 
-    /** The messages of a burner: the person's own, or the one whose token was sent. */
-    router.get('/api/v1/burners/:id/messages', wrap(async (req, res) => {
+    /**
+     * Read a burner for its owner or its token's holder, with the expiry the last word throughout.
+     *
+     * The read stops (mail.burner_expired) as soon as the burner's time is up, and after it the burner is read again:
+     * if it expired or was purged in the meantime, what was read is dropped and the answer is 410. `answer` gets the
+     * result and the burner as it is now, so a state it reports is the state after this read, not before it.
+     */
+    async function readBurner(req, res, read, answer) {
         const burner = await burners.authorizeBurner({
             db,
             id: req.params.id,
@@ -292,32 +298,47 @@ function createApi({ db, config, stalwart, events, principal, log = console, smt
             token: burnerTokenOf(req),
         });
         if (!burner) return fail(req, res, 404, 'mail.not_found', 'That burner does not exist.');
-        if (burners.stateOf(burner) === 'expired') return expired(req, res, burner);
+        let result;
+        try {
+            result = await read(burner);
+        } catch (err) {
+            if (err && err.code === 'mail.burner_expired') return expired(req, res, burner);
+            throw err;
+        }
+        const after = await burners.findBurner({ db, id: burner.id });
+        if (!after || burners.stateOf(after) === 'expired') return expired(req, res, after || burner);
+        return answer(result, after);
+    }
+
+    /** The messages of a burner: the person's own, or the one whose token was sent. */
+    router.get('/api/v1/burners/:id/messages', wrap(async (req, res) => {
         const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 100);
-        const messages = await burners.burnerMessages({ db, stalwart, events, burner, limit });
-        return res.json({ messages });
+        return readBurner(
+            req, res,
+            (burner) => burners.burnerMessages({ db, stalwart, events, burner, limit }),
+            (messages) => res.json({ messages }),
+        );
     }));
 
     /** The newest verification code in a burner. */
     router.get('/api/v1/burners/:id/code', wrap(async (req, res) => {
-        const burner = await burners.authorizeBurner({
-            db,
-            id: req.params.id,
-            owner: ownerOf(req),
-            token: burnerTokenOf(req),
-        });
-        if (!burner) return fail(req, res, 404, 'mail.not_found', 'That burner does not exist.');
-        if (burners.stateOf(burner) === 'expired') return expired(req, res, burner);
-        const found = await burners.burnerCode({ db, stalwart, events, burner });
-        if (!found) {
-            // Still waiting is an ordinary answer, not a failure: say what the address is and until when it lives.
-            return http.sendProblem(res, 404, 'mail.no_code', {
-                detail: 'No verification code has arrived yet.',
-                ctx: req.ov,
-                extra: { state: burners.stateOf(burner), expires_at: burners.shape(burner).expires_at },
-            });
-        }
-        return res.json(found);
+        return readBurner(
+            req, res,
+            (burner) => burners.burnerCode({ db, stalwart, events, burner }),
+            (found, burner) => {
+                if (found) return res.json(found);
+                // No code is an ordinary answer, not a failure: say what the address is now and until when it lives.
+                // A burner for one message that has taken it without a code will not get one.
+                const state = burners.stateOf(burner);
+                return http.sendProblem(res, 404, 'mail.no_code', {
+                    detail: state === 'consumed'
+                        ? 'The one message this address takes has arrived, and it has no verification code.'
+                        : 'No verification code has arrived yet.',
+                    ctx: req.ov,
+                    extra: { state, expires_at: burners.shape(burner).expires_at },
+                });
+            },
+        );
     }));
 
     // ---- agent inboxes -----------------------------------------------------------------------

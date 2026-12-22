@@ -90,7 +90,8 @@ never 403**.
 - **Burners** are receive-only and expire after 10m/1h/1d/7d or the first message; the 10-minute burner needs no
   account and is read with its returned `x-mail-burner-token`. Every unexpired burner is its **own** directory
   account, so one burner's mail is never readable in another's. Expired: the mail is deleted, the account removed and
-  the address bounces; until the purge runs, its routes answer 410 `mail.burner_expired` and read nothing.
+  the address bounces; until the purge runs, its routes answer 410 `mail.burner_expired` and read nothing, also when
+  it expires (or is purged) in the middle of a read.
 - **Agent inboxes** (`<name>.<owner>@openvibe.email`) are aliases on the owner's mailbox. Answering is a switch, **off
   by default**, turned on for one agent; the due poll then publishes `mail.agent_inbox.received` once per unseen
   non-spam, non-blocked letter. The agent reads with `mail.agent.read` and replies with `mail.agent.reply`, always
