@@ -22,6 +22,11 @@ test('the agent files describe only the public page and API', async (t) => {
         assert.ok(llms.text.includes(url), `llms.txt links ${url}`);
     }
     for (const privatePath of ['/inbox', '/admin/']) assert.ok(!llms.text.includes(privatePath), `llms.txt does not name ${privatePath}`);
+    assert.ok(llms.text.includes('## Command line'), 'llms.txt has a Command line section');
+    assert.ok(llms.text.includes(`curl -fsS "https://openvibe.email/openapi.json" | jq '.paths | keys | length'`));
+    assert.ok(llms.text.includes(`curl -fsS "https://openvibe.email/api/health" | jq '.'`));
+    assert.ok(llms.text.includes(`curl -fsS "https://openvibe.email/.well-known/agent.json" | jq '{name, api, docs}'`));
+    assert.ok(llms.text.indexOf('## Command line') < llms.text.indexOf('## Optional'), 'command line comes before Optional');
 
     const full = await s.get('/llms-full.txt');
     assert.strictEqual(full.status, 200);
