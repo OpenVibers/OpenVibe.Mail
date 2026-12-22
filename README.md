@@ -89,7 +89,7 @@ masks to a website.
 | `POST` | `/burners` | a person, or nobody (`{ expires: "10m" \| "1h" \| "1d" \| "7d", first_message_only }`) |
 | `GET` | `/burners` | a person |
 | `GET` | `/burners/:id/messages` | the owner, or the holder of the returned `x-mail-burner-token` |
-| `GET` | `/burners/:id/code` | the same; the newest verification code, extracted from text or HTML |
+| `GET` | `/burners/:id/code` | the same; the newest verification code, extracted from text or HTML; none yet is 404 `mail.no_code` with `state` and `expires_at`; past its expiry either burner route is 410 `mail.burner_expired` and reads nothing, with `purged` false until the purge has deleted its mail |
 | `POST` | `/agent-inboxes` | a person; `{ agent_id }` |
 | `GET` | `/agent-inboxes` | a person |
 | `GET` | `/agent-inboxes/:id/messages` | the owner |
@@ -230,7 +230,7 @@ AGPL-3.0-only, matching Stalwart Community. OpenVibe.Mail ships configuration an
 Stalwart.
 
 <!-- versions:start -->
-- openvibe-contracts: v0.484.0
-- openvibe-sdk: v0.227.0
-- openvibe-shared: v4.486.0
+- openvibe-contracts: v0.487.0
+- openvibe-sdk: v0.237.0
+- openvibe-shared: v4.490.0
 <!-- versions:end -->
