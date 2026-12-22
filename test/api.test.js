@@ -271,6 +271,53 @@ test('a burner that expires during the read serves nothing it read', async (t) =
     }
 });
 
+test('an expired burner says its mail is deleted only once the purge has deleted it', async (t) => {
+    const s = await boot();
+    t.after(() => s.close());
+    const { sql } = require('openvibe-sdk/db');
+    const deliver = (made) => s.mail.deliver({
+        mailboxAddress: made.body.burner.address,
+        to: made.body.burner.address,
+        subject: 'Your verification code',
+        text: 'Your verification code is 918273.',
+    });
+
+    // Expired, the purge still to run: out of reach, not deleted. Its mail is still on the mail server.
+    const pending = await s.post('/api/v1/burners', { json: { expires: '10m' } });
+    deliver(pending);
+    await s.db.exec(sql`UPDATE mail_burners SET expires_at = now() - interval '1 minute' WHERE id = ${pending.body.burner.id}`);
+    for (const what of ['code', 'messages']) {
+        const got = await s.get(`/api/v1/burners/${pending.body.burner.id}/${what}`, { token: pending.body.token });
+        assert.strictEqual(got.status, 410, what);
+        assert.strictEqual(got.body.code, 'mail.burner_expired', what);
+        assert.strictEqual(got.body.state, 'expired', what);
+        assert.strictEqual(got.body.purged, false, `${what}: the purge has not run`);
+        assert.doesNotMatch(got.body.detail, /is deleted/, `${what}: not called deleted before it is`);
+        assert.match(got.body.detail, /can no longer be read/, what);
+    }
+
+    // Expired during the read, the purge still to run: the same.
+    const late = await s.post('/api/v1/burners', { json: { expires: '10m' } });
+    deliver(late);
+    duringRead(s, 'listMessages', (id) => s.db.exec(sql`UPDATE mail_burners SET expires_at = now() - interval '1 second' WHERE id = ${id}`))
+        .arm(late.body.burner.id);
+    const lateGot = await s.get(`/api/v1/burners/${late.body.burner.id}/code`, { token: late.body.token });
+    assert.strictEqual(lateGot.status, 410);
+    assert.strictEqual(lateGot.body.purged, false);
+    assert.doesNotMatch(lateGot.body.detail, /is deleted/);
+
+    // Purged during the read (the row goes only after its mail and account): now it is deleted, and says so.
+    const gone = await s.post('/api/v1/burners', { json: { expires: '10m' } });
+    deliver(gone);
+    duringRead(s, 'messageBody', (id) => s.db.exec(sql`DELETE FROM mail_burners WHERE id = ${id}`))
+        .arm(gone.body.burner.id);
+    const goneGot = await s.get(`/api/v1/burners/${gone.body.burner.id}/code`, { token: gone.body.token });
+    assert.strictEqual(goneGot.status, 410);
+    assert.strictEqual(goneGot.body.purged, true);
+    assert.match(goneGot.body.detail, /its mail is deleted/);
+    assert.ok(!goneGot.text.includes('918273'));
+});
+
 test('no code says the state after the read, never one the answer contradicts', async (t) => {
     const s = await boot();
     t.after(() => s.close());

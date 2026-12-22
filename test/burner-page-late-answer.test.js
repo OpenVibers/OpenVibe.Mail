@@ -130,3 +130,32 @@ test('the shown address still expires on its own 410', async () => {
     assert.strictEqual(p.store.has('ov_mail_burner'), false);
     assert.match(p.els.problem.textContent, /expired/);
 });
+
+test('an expired address is called deleted only when the server says the purge has deleted it', async () => {
+    const kept = () => ({ id: 'bnr_A', address: 'a@burn1.openvibe.email', expires_at: '2026-12-22T10:10:00.000Z', token: 'mbt_a' });
+
+    // 410 with the purge still to run: out of reach, its deletion still to come.
+    let p = page({ kept: kept() });
+    p.answer(p.pending.find((x) => x.url.includes('bnr_A/code')), 410, { code: 'mail.burner_expired', state: 'expired', purged: false });
+    await flush();
+    assert.strictEqual(p.els.box.hidden, true);
+    assert.doesNotMatch(p.els.problem.textContent, /is deleted/);
+    assert.match(p.els.problem.textContent, /can no longer be read/);
+
+    // 410 that says the purge has run: deleted.
+    p = page({ kept: kept() });
+    p.answer(p.pending.find((x) => x.url.includes('bnr_A/code')), 410, { code: 'mail.burner_expired', state: 'expired', purged: true });
+    await flush();
+    assert.match(p.els.problem.textContent, /its mail is deleted/);
+
+    // This device's clock alone, or a 404, cannot say the mail is deleted.
+    p = page({ kept: kept() });
+    p.advance(10 * 60 * 1000);
+    assert.strictEqual(p.els.box.hidden, true);
+    assert.doesNotMatch(p.els.problem.textContent, /is deleted/);
+    p = page({ kept: kept() });
+    p.answer(p.pending.find((x) => x.url.includes('bnr_A/code')), 404, { code: 'mail.not_found' });
+    await flush();
+    assert.strictEqual(p.els.box.hidden, true);
+    assert.doesNotMatch(p.els.problem.textContent, /is deleted/);
+});

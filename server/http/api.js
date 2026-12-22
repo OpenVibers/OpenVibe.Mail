@@ -272,14 +272,18 @@ function createApi({ db, config, stalwart, events, principal, log = console, smt
     }));
 
     /**
-     * A burner whose time is up, before the purge job has removed it, answers 410 and reads nothing: its mail is
-     * about to be deleted and must not be served in the meantime, and "no code yet" would be a false answer.
+     * A burner whose time is up answers 410 and reads nothing: its mail must not be served while it waits for the
+     * purge, and "no code yet" would be a false answer. The answer says only what is known: `purged` is true when
+     * the purge job has finished with it (its row goes only after its mail and account are deleted), false while
+     * its mail is unreadable but not deleted yet. Never "deleted" before it is.
      */
-    function expired(req, res, burner) {
+    function expired(req, res, burner, { purged }) {
         return http.sendProblem(res, 410, 'mail.burner_expired', {
-            detail: 'That address has expired, and its mail is deleted.',
+            detail: purged
+                ? 'That address has expired, and its mail is deleted.'
+                : 'That address has expired. Its mail can no longer be read, and it will be deleted.',
             ctx: req.ov,
-            extra: { state: 'expired', expires_at: burners.shape(burner).expires_at },
+            extra: { state: 'expired', expires_at: burners.shape(burner).expires_at, purged: Boolean(purged) },
         });
     }
 
@@ -287,8 +291,9 @@ function createApi({ db, config, stalwart, events, principal, log = console, smt
      * Read a burner for its owner or its token's holder, with the expiry the last word throughout.
      *
      * The read stops (mail.burner_expired) as soon as the burner's time is up, and after it the burner is read again:
-     * if it expired or was purged in the meantime, what was read is dropped and the answer is 410. `answer` gets the
-     * result and the burner as it is now, so a state it reports is the state after this read, not before it.
+     * if it expired or was purged in the meantime, what was read is dropped and the answer is 410, with `purged`
+     * from that second look. `answer` gets the result and the burner as it is now, so a state it reports is the
+     * state after this read, not before it.
      */
     async function readBurner(req, res, read, answer) {
         const burner = await burners.authorizeBurner({
@@ -299,14 +304,17 @@ function createApi({ db, config, stalwart, events, principal, log = console, smt
         });
         if (!burner) return fail(req, res, 404, 'mail.not_found', 'That burner does not exist.');
         let result;
+        let stopped = false;
         try {
             result = await read(burner);
         } catch (err) {
-            if (err && err.code === 'mail.burner_expired') return expired(req, res, burner);
-            throw err;
+            if (!err || err.code !== 'mail.burner_expired') throw err;
+            stopped = true;
         }
         const after = await burners.findBurner({ db, id: burner.id });
-        if (!after || burners.stateOf(after) === 'expired') return expired(req, res, after || burner);
+        if (stopped || !after || burners.stateOf(after) === 'expired') {
+            return expired(req, res, after || burner, { purged: !after });
+        }
         return answer(result, after);
     }
 
