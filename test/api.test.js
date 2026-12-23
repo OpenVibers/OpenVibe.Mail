@@ -208,6 +208,37 @@ test('the burner limit answer names the limit and when the first live burner exp
     assert.strictEqual(none.body.room_at, null);
 });
 
+test('the burner limit answer names the times only to a caller that may read the burner list', async (t) => {
+    const s = await boot();
+    t.after(() => s.close());
+    const alice = s.network.addUser('alice');
+    for (let i = 0; i < 5; i++) {
+        assert.strictEqual((await s.post('/api/v1/burners', { as: alice, json: { expires: '1h' } })).status, 201);
+    }
+    const now = Math.floor(Date.now() / 1000);
+    const app = (cap, jti) => s.network.signJwt({ iss: s.network.url, sub: 'svc:mail-test', actor_type: 'service',
+        aud: ['openvibe.mail'], cap, on_behalf_of: alice.subject, iat: now, exp: now + 300, jti });
+    const facts = ['limit', 'live', 'first_expires_at', 'room_at'];
+
+    // The Companion's mask-only token and an app that may write but not read: GET /burners is closed to them, so
+    // the 409 does not tell them how many burners the person has or when they expire.
+    for (const bearer of [s.network.dockToken(alice), app(['mail.addresses.write'], 'burner-limit-write')]) {
+        assert.strictEqual((await s.get('/api/v1/burners', { bearer })).status, 403);
+        const over = await s.post('/api/v1/burners', { bearer, json: { expires: '1h' } });
+        assert.strictEqual(over.status, 409);
+        assert.strictEqual(over.body.code, 'mail.burner_limit');
+        for (const key of facts) assert.ok(!(key in over.body), `${key} is not named to a caller that cannot read the list`);
+    }
+
+    // An app that may read the list is told what the list would show.
+    const reader = app(['mail.addresses.write', 'mail.messages.read'], 'burner-limit-read');
+    assert.strictEqual((await s.get('/api/v1/burners', { bearer: reader })).status, 200);
+    const told = await s.post('/api/v1/burners', { bearer: reader, json: { expires: '1h' } });
+    assert.strictEqual(told.status, 409);
+    assert.strictEqual(told.body.live, 5);
+    assert.ok(told.body.first_expires_at);
+});
+
 test('the code endpoint gives the code that arrived', async (t) => {
     const s = await boot();
     t.after(() => s.close());
