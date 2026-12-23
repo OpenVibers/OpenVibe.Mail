@@ -82,7 +82,11 @@
             var headers = { Accept: 'application/json' };
             if (b.token) headers['x-mail-burner-token'] = b.token;
             fetch('/api/v1/burners/' + encodeURIComponent(b.id) + '/code', { headers: headers, credentials: 'same-origin' })
-                .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, j: j }; }); })
+                .then(function (r) {
+                    // The server's clock (its Date header, to the second), for the one answer that needs it below.
+                    var date = r.headers && typeof r.headers.get === 'function' ? Date.parse(r.headers.get('Date') || '') : NaN;
+                    return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, j: j, date: date }; });
+                })
                 .then(function (res) {
                     // An answer about an address this page no longer shows (it expired here, or another took its
                     // place while the request was out) changes nothing: a late 410 or code for A must not touch B.
@@ -100,7 +104,11 @@
                         // A signed-in person's address opens with the session alone, so a 404 while it still has time
                         // means whoever is signed in here now (nobody, or another account) may not read it: the
                         // server never says whose it is. That is not an expiry, and nothing is said to be deleted.
-                        if (!b.token && Date.parse(b.expires_at) > Date.now()) notHere();
+                        // "Still has time" is the server's clock when it sent one: once the address has expired there
+                        // the purge removes it and its own owner gets this 404, so a slow device clock must not turn
+                        // that expiry into "another account's" (the header is whole seconds, hence the second added).
+                        var now = isNaN(res.date) ? Date.now() : res.date + 1000;
+                        if (!b.token && Date.parse(b.expires_at) > now) notHere();
                         else expire(false);
                     }
                 })

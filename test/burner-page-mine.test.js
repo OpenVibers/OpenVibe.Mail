@@ -90,8 +90,12 @@ function page({ kept = null, cookie = 'ov_token=abc' } = {}) {
             assert.ok(i >= 0, 'the page asked');
             return pending.splice(i, 1)[0];
         },
-        answer(entry, status, body) {
-            entry.resolve({ ok: status >= 200 && status < 300, status, json: async () => body });
+        answer(entry, status, body, headers = {}) {
+            const h = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+            entry.resolve({
+                ok: status >= 200 && status < 300, status, json: async () => body,
+                headers: { get: (k) => (h.has(String(k).toLowerCase()) ? h.get(String(k).toLowerCase()) : null) },
+            });
         },
     };
 }
@@ -281,4 +285,26 @@ test('a kept signed-in address that this browser may no longer open is not calle
     guest.answer(guest.take((x) => x.url === '/api/v1/burners/bnr_S/code'), 404, { code: 'mail.not_found' });
     await flush();
     assert.match(guest.els.problem.textContent, /has expired/);
+});
+
+test('a kept signed-in address the server has expired and purged is called expired, even on a slow device clock', async () => {
+    // The device's clock (10:00) is behind the server's: by the server's clock (its Date header, 10:09) the address
+    // expired at 10:08 and the purge has removed it, so its owner, still signed in, gets 404 mail.not_found. That is
+    // an expiry, not another account's address.
+    const kept = { id: 'bnr_P', address: 'p@burn1.openvibe.email', expires_at: '2026-12-22T10:08:00.000Z', token: null };
+    const p = page({ kept });
+    p.answer(p.take((x) => x.url === '/api/v1/burners/bnr_P/code'), 404, { code: 'mail.not_found' },
+        { Date: 'Tue, 22 Dec 2026 10:09:00 GMT' });
+    await flush();
+    const said = p.els.problem.textContent;
+    assert.strictEqual(p.els.box.hidden, true);
+    assert.match(said, /has expired/);
+    assert.doesNotMatch(said, /Sign in with the account that made it/);
+
+    // The same 404 while the server's clock says it still has time: another account's (or nobody's) session.
+    const other = page({ kept });
+    other.answer(other.take((x) => x.url === '/api/v1/burners/bnr_P/code'), 404, { code: 'mail.not_found' },
+        { Date: 'Tue, 22 Dec 2026 10:01:00 GMT' });
+    await flush();
+    assert.match(other.els.problem.textContent, /Sign in with the account that made it/);
 });
