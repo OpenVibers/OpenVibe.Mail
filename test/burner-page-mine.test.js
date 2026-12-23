@@ -277,7 +277,11 @@ test('a kept signed-in address that this browser may no longer open is not calle
     const said = p.els.problem.textContent;
     assert.strictEqual(p.els.box.hidden, true);
     assert.doesNotMatch(said, /expired|deleted/);
-    assert.match(said, /Sign in with the account that made it/);
+    assert.match(said, /not signed in here/);
+    // Nothing on the page reads this address's code again (it is forgotten here, and the list's rows do not open
+    // it), so the page does not promise the code after signing in: it names where the owner does find it.
+    assert.doesNotMatch(said, /read its code/);
+    assert.match(said, /under "Your addresses" once signed in/);
     assert.strictEqual(p.store.has('ov_mail_burner'), false, 'it is forgotten on this device');
 
     // A guest's address (with its token) that the server no longer knows is still ended as before.
@@ -299,12 +303,62 @@ test('a kept signed-in address the server has expired and purged is called expir
     const said = p.els.problem.textContent;
     assert.strictEqual(p.els.box.hidden, true);
     assert.match(said, /has expired/);
-    assert.doesNotMatch(said, /Sign in with the account that made it/);
+    assert.doesNotMatch(said, /not signed in here/);
 
     // The same 404 while the server's clock says it still has time: another account's (or nobody's) session.
     const other = page({ kept });
     other.answer(other.take((x) => x.url === '/api/v1/burners/bnr_P/code'), 404, { code: 'mail.not_found' },
         { Date: 'Tue, 22 Dec 2026 10:01:00 GMT' });
     await flush();
-    assert.match(other.els.problem.textContent, /Sign in with the account that made it/);
+    assert.match(other.els.problem.textContent, /not signed in here/);
+});
+
+test('a burner that stops taking mail between the 409 and the read after it is room now, not "the most"', async () => {
+    // Five were live when the server counted (409, limit 5); by the read that follows, the first expired (or took its
+    // one message). Saying "4 live addresses, the most you can have" and naming a later time would be false.
+    const four = ['b2', 'b3', 'b4', 'b5'].map((id, i) => burner(id, `2026-12-22T10:${50 - i}:00.000Z`, 'live'));
+    let p = page();
+    p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 200, { burners: [] });
+    await flush();
+    p.els.button.click();
+    p.answer(p.take((x) => x.url === '/api/v1/burners'), 409, { code: 'mail.burner_limit', detail: 'server text', limit: 5 });
+    await flush();
+    p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 200, {
+        burners: [burner('b1', '2026-12-22T10:00:00.000Z', 'expired'), burner('u1', '2026-12-22T10:30:00.000Z', 'consumed'), ...four],
+    });
+    await flush();
+    let said = p.els.problem.textContent;
+    assert.doesNotMatch(said, /the most you can have/);
+    assert.ok(!said.includes(at('2026-12-22T10:47:00.000Z')), `no later time is named: ${said}`);
+    assert.match(said, /room for another now/);
+
+    // The limit was lowered below what the person has (7 live, limit 5): another can be made only once three have
+    // expired, so the third expiry is named, not the first.
+    const seven = ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7'].map((id, i) => burner(id, `2026-12-22T10:${50 - i}:00.000Z`, 'live'));
+    p = page();
+    p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 200, { burners: [] });
+    await flush();
+    p.els.button.click();
+    p.answer(p.take((x) => x.url === '/api/v1/burners'), 409, { code: 'mail.burner_limit', detail: 'server text', limit: 5 });
+    await flush();
+    p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 200, { burners: seven });
+    await flush();
+    said = p.els.problem.textContent;
+    assert.match(said, /You already have 7 live addresses/);
+    assert.doesNotMatch(said, /the most you can have/);
+    assert.ok(said.includes(at('2026-12-22T10:46:00.000Z')), `the third to expire is named: ${said}`);
+    assert.ok(!said.includes(at('2026-12-22T10:44:00.000Z')), `not the first: ${said}`);
+
+    // A server without the limit in its 409 (the release before this one): as before, the count and the first expiry.
+    p = page();
+    p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 200, { burners: [] });
+    await flush();
+    p.els.button.click();
+    p.answer(p.take((x) => x.url === '/api/v1/burners'), 409, { code: 'mail.burner_limit', detail: 'server text' });
+    await flush();
+    p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 200, { burners: four });
+    await flush();
+    said = p.els.problem.textContent;
+    assert.match(said, /You already have 4 live addresses/);
+    assert.ok(said.includes(at('2026-12-22T10:47:00.000Z')));
 });

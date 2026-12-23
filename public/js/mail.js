@@ -38,14 +38,25 @@
     // first of their live ones runs out when the list has it, instead of the server's own error text. `burners` is a
     // list read after the 409 (or null when that read failed: then no count or time is named, rather than an old one).
     // The server calls an unexpired burner that still takes mail `live` (burners.stateOf), and that is what it counts.
-    function limitText(burners) {
+    // `limit` is the number the 409 was counted against (its `limit`, absent from an older server): a list read after it
+    // with fewer live ones means one expired or took its one message in between, so there is room now; with more (the
+    // limit was lowered) the time named is the one after which fewer than `limit` are left, not the first expiry.
+    function limitText(burners, limit) {
         var live = (burners || []).filter(function (x) { return x.state === 'live' && x.burner && x.burner.expires_at; })
             .map(function (x) { return x.burner.expires_at; })
             .sort(function (a, b) { return Date.parse(a) - Date.parse(b); });
-        var have = live.length ? 'You already have ' + live.length + ' live addresses, the most you can have at once.'
-            : 'You already have as many live addresses as you can have at once.';
-        return have + (live.length ? ' You can make another after ' + when(live[0]) + ', when the first one expires.'
-            : ' You can make another when one of them expires.');
+        var max = typeof limit === 'number' && limit > 0 ? limit : 0;
+        if (burners && max && live.length < max) {
+            return 'One of your addresses has just stopped taking mail, so there is room for another now. Try again.';
+        }
+        if (!live.length) {
+            return 'You already have as many live addresses as you can have at once. You can make another when one of them expires.';
+        }
+        var over = max && live.length > max;
+        var next = over ? live[live.length - max] : live[0];
+        return 'You already have ' + live.length + ' live addresses, '
+            + (over ? 'more than the ' + max + ' you can have at once now.' : 'the most you can have at once.')
+            + ' You can make another after ' + when(next) + (over ? '.' : ', when the first one expires.');
     }
 
     function save(b) { try { localStorage.setItem(KEY, JSON.stringify(b)); } catch (e) { /* private mode: this tab only */ } }
@@ -134,9 +145,10 @@
             : 'That address has expired. Its mail can no longer be read, and it will be deleted.');
     }
     // The address this browser kept belongs to an account that is not the one signed in here now. It is forgotten on
-    // this device; its owner still finds it under "Your addresses" once signed in.
+    // this device, and nothing on this page reads its code again; its owner still finds it, with its expiry, under
+    // "Your addresses" once signed in, so that is all the page promises.
     function notHere() {
-        close('That address belongs to an account that is not signed in here. Sign in with the account that made it to read its code.');
+        close('That address belongs to an account that is not signed in here. Its owner finds it under "Your addresses" once signed in, until it expires.');
     }
 
     start.querySelector('button').addEventListener('click', function () {
@@ -154,7 +166,8 @@
                     if (res.status === 409 && res.j && res.j.code === 'mail.burner_limit') {
                         // Read the list again now: the one drawn when the page opened may not have arrived, may have
                         // failed, or may be out of date. Only the newest click's answer is said.
-                        refreshMine().then(function (fresh) { if (turn === attempt) say(limitText(fresh ? myBurners : null)); });
+                        var limit = res.j.limit;
+                        refreshMine().then(function (fresh) { if (turn === attempt) say(limitText(fresh ? myBurners : null, limit)); });
                         return;
                     }
                     say(res.status === 429 ? 'You have made a lot of addresses from here this hour. Try again later, or sign in.'
