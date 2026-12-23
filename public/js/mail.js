@@ -21,8 +21,10 @@
     var problem = root.querySelector('[data-mail-problem]');
     var poll = null, tick = null, current = null;
     // The signed-in list below fills these in: the person's burners as /me/mail last gave them, and a way to read it
-    // again after this page makes one.
-    var myBurners = null, refreshMine = function () {};
+    // again (after this page makes one, or when the server says the limit is reached). refreshMine's promise says
+    // whether the list now holds an answer at least as new as that read; it never rejects.
+    var myBurners = null, refreshMine = function () { return Promise.resolve(false); };
+    var attempt = 0;
 
     // A time on this device's clock: "14:05" today, "Dec 23, 14:05" on another day.
     function when(iso) {
@@ -33,9 +35,11 @@
             : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + hm;
     }
     // A signed-in person at the live-burner limit (409 mail.burner_limit) is told so in words, with the time the
-    // first of their live ones runs out when the list has it, instead of the server's own error text.
-    function limitText() {
-        var live = (myBurners || []).filter(function (x) { return x.state === 'active' && x.burner && x.burner.expires_at; })
+    // first of their live ones runs out when the list has it, instead of the server's own error text. `burners` is a
+    // list read after the 409 (or null when that read failed: then no count or time is named, rather than an old one).
+    // The server calls an unexpired burner that still takes mail `live` (burners.stateOf), and that is what it counts.
+    function limitText(burners) {
+        var live = (burners || []).filter(function (x) { return x.state === 'live' && x.burner && x.burner.expires_at; })
             .map(function (x) { return x.burner.expires_at; })
             .sort(function (a, b) { return Date.parse(a) - Date.parse(b); });
         var have = live.length ? 'You already have ' + live.length + ' live addresses, the most you can have at once.'
@@ -93,7 +97,11 @@
                         // deleted only when the server says the purge has finished with it.
                         expire(res.j && res.j.purged === true);
                     } else if (res.status === 404 && res.j && res.j.code !== 'mail.no_code') {
-                        expire(false);
+                        // A signed-in person's address opens with the session alone, so a 404 while it still has time
+                        // means whoever is signed in here now (nobody, or another account) may not read it: the
+                        // server never says whose it is. That is not an expiry, and nothing is said to be deleted.
+                        if (!b.token && Date.parse(b.expires_at) > Date.now()) notHere();
+                        else expire(false);
                     }
                 })
                 .catch(function () {});
@@ -103,20 +111,29 @@
     }
     // `purged` is true only when the server has said the address's mail is deleted. This device's clock, a 404 or a
     // 410 with the purge still to run cannot say that: the mail is out of reach, and its deletion is still to come.
-    function expire(purged) {
+    function close(text) {
         stop();
         forget();
         current = null;
         box.hidden = true;
         start.hidden = false;
         start.querySelector('button').textContent = 'Get another 10-minute address';
-        say(purged === true
+        say(text);
+    }
+    function expire(purged) {
+        close(purged === true
             ? 'That address has expired, and its mail is deleted.'
             : 'That address has expired. Its mail can no longer be read, and it will be deleted.');
+    }
+    // The address this browser kept belongs to an account that is not the one signed in here now. It is forgotten on
+    // this device; its owner still finds it under "Your addresses" once signed in.
+    function notHere() {
+        close('That address belongs to an account that is not signed in here. Sign in with the account that made it to read its code.');
     }
 
     start.querySelector('button').addEventListener('click', function () {
         var btn = this;
+        var turn = ++attempt;
         btn.disabled = true;
         say('');
         fetch('/api/v1/burners', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: '{}' })
@@ -126,8 +143,13 @@
                 // A signed-in person's address belongs to their account and has no token of its own: the session opens it. Asking for one here told
                 // every signed-in person "No address was made" while it was (2026-12-07).
                 if (!res.ok || !res.j.burner) {
-                    say(res.status === 409 && res.j && res.j.code === 'mail.burner_limit' ? limitText()
-                        : res.status === 429 ? 'You have made a lot of addresses from here this hour. Try again later, or sign in.'
+                    if (res.status === 409 && res.j && res.j.code === 'mail.burner_limit') {
+                        // Read the list again now: the one drawn when the page opened may not have arrived, may have
+                        // failed, or may be out of date. Only the newest click's answer is said.
+                        refreshMine().then(function (fresh) { if (turn === attempt) say(limitText(fresh ? myBurners : null)); });
+                        return;
+                    }
+                    say(res.status === 429 ? 'You have made a lot of addresses from here this hour. Try again later, or sign in.'
                         : res.status === 503 ? 'Every free address is in use right now. Try again in a few minutes.'
                             : (res.j && res.j.detail) || 'No address was made. Try again.');
                     return;
@@ -153,15 +175,23 @@
     var list = mine.querySelector('[data-mail-mine-list]');
     var empty = mine.querySelector('[data-mail-mine-empty]');
     var KIND = { masks: 'Mask', burners: 'Ten-minute address', agent_inboxes: 'Agent inbox' };
-    var STATE = { active: 'Active', disabled: 'Off', expired: 'Expired', consumed: 'Used' };
+    // A mask is `active`, a burner `live` (burners.stateOf), an agent inbox `active`: both are on.
+    var STATE = { active: 'Active', live: 'Live', disabled: 'Off', expired: 'Expired', consumed: 'Used' };
+    var ON = { active: true, live: true };
     var asked = false;
+    // Reads can overlap (the first one and one after a new address or a 409); each is numbered, and an answer older
+    // than the one already drawn is dropped, so the list never goes back to an earlier state.
+    var sent = 0, drawn = 0;
     function ask(again) {
-        if (asked && !again) return;
+        if (asked && !again) return Promise.resolve(false);
         asked = true;
-        fetch('/api/v1/me/mail', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+        var seq = ++sent;
+        return fetch('/api/v1/me/mail', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (j) {
-                if (!j) return;
+                if (!j) return drawn >= seq;
+                if (seq < drawn) return true;
+                drawn = seq;
                 mine.hidden = false;
                 myBurners = j.burners || [];
                 list.textContent = '';
@@ -171,20 +201,21 @@
                 rows.forEach(function (r) {
                     var li = document.createElement('li'); li.className = 'ml-row';
                     var a = document.createElement('span'); a.className = 'ml-row-addr'; a.textContent = r.x.address || '';
-                    var st = document.createElement('span'); st.className = 'ml-row-state' + (r.x.state === 'active' ? ' is-on' : ''); st.textContent = STATE[r.x.state] || r.x.state || '';
+                    var st = document.createElement('span'); st.className = 'ml-row-state' + (ON[r.x.state] ? ' is-on' : ''); st.textContent = STATE[r.x.state] || r.x.state || '';
                     var meta = document.createElement('span'); meta.className = 'ml-row-meta';
                     var n = r.x.counts && typeof r.x.counts.messages === 'number' ? r.x.counts.messages : 0;
                     // A burner says when it runs out (or ran out): the time on this device's clock.
                     var end = r.kind === 'burners' && r.x.burner && r.x.burner.expires_at ? when(r.x.burner.expires_at) : '';
-                    var ends = !end ? '' : r.x.state === 'active' ? ' · expires ' + end : r.x.state === 'expired' ? ' · expired ' + end : '';
+                    var ends = !end ? '' : r.x.state === 'live' ? ' · expires ' + end : r.x.state === 'expired' ? ' · expired ' + end : '';
                     meta.textContent = KIND[r.kind] + (r.x.purpose ? ' · ' + r.x.purpose : '') + ' · ' + n + (n === 1 ? ' message' : ' messages') + ends;
                     li.appendChild(a); li.appendChild(st); li.appendChild(meta);
                     list.appendChild(li);
                 });
+                return true;
             })
-            .catch(function () {});
+            .catch(function () { return drawn >= seq; });
     }
-    refreshMine = function () { ask(true); };
+    refreshMine = function () { return ask(true); };
     // mail.js runs before navbar.js (both deferred, in that order), so the navbar's answer always arrives after this.
     document.addEventListener('openvibe-navbar-auth', function (e) { if (e.detail && e.detail.user) ask(); });
     if (/(?:^|;\s*)ov_token=[^;]/.test(document.cookie || '')) ask();

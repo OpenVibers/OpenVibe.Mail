@@ -1,7 +1,8 @@
 'use strict';
 // The signed-in "Your addresses" list on the page (public/js/mail.js): each burner says when it expires, a person at
 // the live-burner limit is told so in plain words (not the server's error text), and an address made on the page
-// joins the list straight away. mail.js runs here with a stand-in page, fetch and clock.
+// joins the list straight away. mail.js runs here with a stand-in page, fetch and clock. The /me/mail answers below use
+// the server's own words: a burner that still takes mail is `live` (server/domain/burners.js stateOf), not `active`.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -28,7 +29,7 @@ function element() {
     return el;
 }
 
-function page() {
+function page({ kept = null, cookie = 'ov_token=abc' } = {}) {
     const els = {};
     const pick = (sel) => {
         const name = sel.replace(/^\[data-mail-|\]$/g, '');
@@ -49,15 +50,21 @@ function page() {
     mine.querySelector = pick;
     const clock = Date.parse('2026-12-22T10:00:00Z');
     const pending = [];
+    const store = new Map();
+    if (kept) store.set('ov_mail_burner', JSON.stringify(kept));
     const context = {
         document: {
             hidden: false,
-            cookie: 'ov_token=abc',
+            cookie,
             querySelector: (sel) => (sel === '[data-mail-burner]' ? root : sel === '[data-mail-mine]' ? mine : null),
             createElement: () => element(),
             addEventListener: () => {},
         },
-        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        localStorage: {
+            getItem: (k) => (store.has(k) ? store.get(k) : null),
+            setItem: (k, v) => store.set(k, String(v)),
+            removeItem: (k) => store.delete(k),
+        },
         navigator: {},
         Date: class extends Date {
             constructor(...a) { super(...(a.length ? a : [clock])); }
@@ -69,6 +76,7 @@ function page() {
         encodeURIComponent,
         JSON,
         isNaN,
+        Promise,
         fetch: (url, opts) => new Promise((resolve) => pending.push({ url, opts, resolve })),
     };
     vm.runInNewContext(src, context);
@@ -76,6 +84,7 @@ function page() {
         els,
         mine,
         pending,
+        store,
         take(pred) {
             const i = pending.findIndex(pred);
             assert.ok(i >= 0, 'the page asked');
@@ -104,7 +113,7 @@ test('each burner in the signed-in list says when it expires', async () => {
     const p = page();
     p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 200, {
         burners: [
-            burner('live1', '2026-12-22T10:42:00.000Z', 'active'),
+            burner('live1', '2026-12-22T10:42:00.000Z', 'live'),
             burner('gone1', '2026-12-22T09:30:00.000Z', 'expired'),
         ],
     });
@@ -120,12 +129,16 @@ test('each burner in the signed-in list says when it expires', async () => {
 test('at five live burners the person is told so, with the time one frees up, not the server text', async () => {
     const p = page();
     p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 200, {
-        burners: ['b1', 'b2', 'b3', 'b4', 'b5'].map((id, i) => burner(id, `2026-12-22T10:${50 - i}:00.000Z`, 'active')),
+        burners: ['b1', 'b2', 'b3', 'b4', 'b5'].map((id, i) => burner(id, `2026-12-22T10:${50 - i}:00.000Z`, 'live')),
     });
     await flush();
     p.els.button.click();
     p.answer(p.take((x) => x.url === '/api/v1/burners'), 409, {
         code: 'mail.burner_limit', detail: 'a person may have 5 burners alive at once',
+    });
+    await flush();
+    p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 200, {
+        burners: ['b1', 'b2', 'b3', 'b4', 'b5'].map((id, i) => burner(id, `2026-12-22T10:${50 - i}:00.000Z`, 'live')),
     });
     await flush();
     const said = p.els.problem.textContent;
@@ -145,9 +158,127 @@ test('a signed-in address made on the page joins the list at once', async () => 
         burner: { id: 'new1', address: 'new1@burn1.openvibe.email', expires_at: '2026-12-22T10:10:00.000Z' }, token: null,
     });
     await flush();
-    p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 200, { burners: [burner('new1', '2026-12-22T10:10:00.000Z', 'active')] });
+    p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 200, { burners: [burner('new1', '2026-12-22T10:10:00.000Z', 'live')] });
     await flush();
     const rows = p.els['mine-list'].children;
     assert.strictEqual(rows.length, 1, 'the list is drawn again, not added to');
     assert.strictEqual(rows[0].children[0].textContent, 'new1@burn1.openvibe.email');
+});
+
+test('a live burner is shown as on, in the server\'s word, and a used or expired one is not', async () => {
+    const p = page();
+    p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 200, {
+        burners: [
+            burner('live1', '2026-12-22T10:42:00.000Z', 'live'),
+            burner('used1', '2026-12-22T10:45:00.000Z', 'consumed'),
+            burner('gone1', '2026-12-22T09:30:00.000Z', 'expired'),
+        ],
+    });
+    await flush();
+    const [live, used, gone] = p.els['mine-list'].children;
+    assert.strictEqual(live.children[1].textContent, 'Live');
+    assert.match(live.children[1].className, /\bis-on\b/);
+    assert.strictEqual(used.children[1].textContent, 'Used');
+    assert.doesNotMatch(used.children[1].className, /is-on/);
+    assert.doesNotMatch(used.children[2].textContent, /expire/, 'a used address is not said to expire');
+    assert.doesNotMatch(gone.children[1].className, /is-on/);
+});
+
+test('at the limit only live burners are counted, as the server counts them', async () => {
+    const p = page();
+    p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 200, { burners: [] });
+    await flush();
+    p.els.button.click();
+    p.answer(p.take((x) => x.url === '/api/v1/burners'), 409, { code: 'mail.burner_limit', detail: 'server text' });
+    await flush();
+    p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 200, {
+        burners: [
+            ...['b1', 'b2', 'b3', 'b4', 'b5'].map((id, i) => burner(id, `2026-12-22T10:${50 - i}:00.000Z`, 'live')),
+            burner('used1', '2026-12-22T10:20:00.000Z', 'consumed'),
+            burner('gone1', '2026-12-22T09:30:00.000Z', 'expired'),
+        ],
+    });
+    await flush();
+    const said = p.els.problem.textContent;
+    assert.match(said, /You already have 5 live addresses/);
+    assert.ok(said.includes(at('2026-12-22T10:46:00.000Z')), `the first live one to expire is named: ${said}`);
+    assert.ok(!said.includes(at('2026-12-22T10:20:00.000Z')), 'a used address frees nothing up');
+});
+
+test('a 409 before the first list has arrived, or after it failed, still names the count and the time', async () => {
+    const five = { burners: ['b1', 'b2', 'b3', 'b4', 'b5'].map((id, i) => burner(id, `2026-12-22T10:${50 - i}:00.000Z`, 'live')) };
+    // The click comes before the first /me/mail answer.
+    let p = page();
+    const first = p.take((x) => x.url === '/api/v1/me/mail');
+    p.els.button.click();
+    p.answer(p.take((x) => x.url === '/api/v1/burners'), 409, { code: 'mail.burner_limit', detail: 'server text' });
+    await flush();
+    p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 200, five);
+    await flush();
+    assert.match(p.els.problem.textContent, /You already have 5 live addresses/);
+    assert.ok(p.els.problem.textContent.includes(at('2026-12-22T10:46:00.000Z')));
+    p.answer(first, 200, { burners: [] });
+    await flush();
+    assert.strictEqual(p.els['mine-list'].children.length, 5, 'the older answer, arriving last, is not drawn over the newer');
+
+    // The first /me/mail failed.
+    p = page();
+    p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 500, {});
+    await flush();
+    p.els.button.click();
+    p.answer(p.take((x) => x.url === '/api/v1/burners'), 409, { code: 'mail.burner_limit', detail: 'server text' });
+    await flush();
+    p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 200, five);
+    await flush();
+    assert.match(p.els.problem.textContent, /You already have 5 live addresses/);
+
+    // The read after the 409 fails too: no count or time is made up, and the server's text is not shown.
+    p = page();
+    p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 200, five);
+    await flush();
+    p.els.button.click();
+    p.answer(p.take((x) => x.url === '/api/v1/burners'), 409, { code: 'mail.burner_limit', detail: 'server text' });
+    await flush();
+    p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 500, {});
+    await flush();
+    assert.match(p.els.problem.textContent, /as many live addresses as you can have at once/);
+    assert.doesNotMatch(p.els.problem.textContent, /server text/);
+});
+
+test('reads of the list that overlap are drawn in order: an older answer never replaces a newer one', async () => {
+    const p = page();
+    const first = p.take((x) => x.url === '/api/v1/me/mail');
+    p.els.button.click();
+    p.answer(p.take((x) => x.url === '/api/v1/burners'), 201, {
+        burner: { id: 'new1', address: 'new1@burn1.openvibe.email', expires_at: '2026-12-22T10:10:00.000Z' }, token: null,
+    });
+    await flush();
+    p.answer(p.take((x) => x.url === '/api/v1/me/mail'), 200, { burners: [burner('new1', '2026-12-22T10:10:00.000Z', 'live')] });
+    await flush();
+    p.answer(first, 200, { burners: [] });
+    await flush();
+    const rows = p.els['mine-list'].children;
+    assert.strictEqual(rows.length, 1, 'the newer list stays');
+    assert.strictEqual(rows[0].children[0].textContent, 'new1@burn1.openvibe.email');
+});
+
+test('a kept signed-in address that this browser may no longer open is not called expired', async () => {
+    // Made while signed in (no token of its own), then the person signed out or another account signed in: the server
+    // answers 404 mail.not_found, never saying whose it is.
+    const kept = { id: 'bnr_S', address: 's@burn1.openvibe.email', expires_at: '2026-12-22T10:08:00.000Z', token: null };
+    const p = page({ kept, cookie: '' });
+    assert.strictEqual(p.els.box.hidden, false, 'the kept address is shown');
+    p.answer(p.take((x) => x.url === '/api/v1/burners/bnr_S/code'), 404, { code: 'mail.not_found' });
+    await flush();
+    const said = p.els.problem.textContent;
+    assert.strictEqual(p.els.box.hidden, true);
+    assert.doesNotMatch(said, /expired|deleted/);
+    assert.match(said, /Sign in with the account that made it/);
+    assert.strictEqual(p.store.has('ov_mail_burner'), false, 'it is forgotten on this device');
+
+    // A guest's address (with its token) that the server no longer knows is still ended as before.
+    const guest = page({ kept: { ...kept, token: 'mbt_g' }, cookie: '' });
+    guest.answer(guest.take((x) => x.url === '/api/v1/burners/bnr_S/code'), 404, { code: 'mail.not_found' });
+    await flush();
+    assert.match(guest.els.problem.textContent, /has expired/);
 });
