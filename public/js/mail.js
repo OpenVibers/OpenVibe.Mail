@@ -20,6 +20,29 @@
     var codeCopy = root.querySelector('[data-mail-code-copy]');
     var problem = root.querySelector('[data-mail-problem]');
     var poll = null, tick = null, current = null;
+    // The signed-in list below fills these in: the person's burners as /me/mail last gave them, and a way to read it
+    // again after this page makes one.
+    var myBurners = null, refreshMine = function () {};
+
+    // A time on this device's clock: "14:05" today, "Dec 23, 14:05" on another day.
+    function when(iso) {
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return '';
+        var hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        return d.toDateString() === new Date(Date.now()).toDateString() ? hm
+            : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + hm;
+    }
+    // A signed-in person at the live-burner limit (409 mail.burner_limit) is told so in words, with the time the
+    // first of their live ones runs out when the list has it, instead of the server's own error text.
+    function limitText() {
+        var live = (myBurners || []).filter(function (x) { return x.state === 'active' && x.burner && x.burner.expires_at; })
+            .map(function (x) { return x.burner.expires_at; })
+            .sort(function (a, b) { return Date.parse(a) - Date.parse(b); });
+        var have = live.length ? 'You already have ' + live.length + ' live addresses, the most you can have at once.'
+            : 'You already have as many live addresses as you can have at once.';
+        return have + (live.length ? ' You can make another after ' + when(live[0]) + ', when the first one expires.'
+            : ' You can make another when one of them expires.');
+    }
 
     function save(b) { try { localStorage.setItem(KEY, JSON.stringify(b)); } catch (e) { /* private mode: this tab only */ } }
     function load() { try { var b = JSON.parse(localStorage.getItem(KEY) || 'null'); return b && Date.parse(b.expires_at) > Date.now() ? b : null; } catch (e) { return null; } }
@@ -103,7 +126,8 @@
                 // A signed-in person's address belongs to their account and has no token of its own: the session opens it. Asking for one here told
                 // every signed-in person "No address was made" while it was (2026-12-07).
                 if (!res.ok || !res.j.burner) {
-                    say(res.status === 429 ? 'You have made a lot of addresses from here this hour. Try again later, or sign in.'
+                    say(res.status === 409 && res.j && res.j.code === 'mail.burner_limit' ? limitText()
+                        : res.status === 429 ? 'You have made a lot of addresses from here this hour. Try again later, or sign in.'
                         : res.status === 503 ? 'Every free address is in use right now. Try again in a few minutes.'
                             : (res.j && res.j.detail) || 'No address was made. Try again.');
                     return;
@@ -111,6 +135,8 @@
                 var b = { id: res.j.burner.id, address: res.j.burner.address, expires_at: res.j.burner.expires_at, token: res.j.token || null };
                 save(b);
                 show(b);
+                // A signed-in person's new address joins their list now, not on the next visit.
+                if (!b.token) refreshMine();
             })
             .catch(function () { btn.disabled = false; say('The network did not answer. Try again.'); });
     });
@@ -129,14 +155,16 @@
     var KIND = { masks: 'Mask', burners: 'Ten-minute address', agent_inboxes: 'Agent inbox' };
     var STATE = { active: 'Active', disabled: 'Off', expired: 'Expired', consumed: 'Used' };
     var asked = false;
-    function ask() {
-        if (asked) return;
+    function ask(again) {
+        if (asked && !again) return;
         asked = true;
         fetch('/api/v1/me/mail', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (j) {
                 if (!j) return;
                 mine.hidden = false;
+                myBurners = j.burners || [];
+                list.textContent = '';
                 var rows = [];
                 ['agent_inboxes', 'burners', 'masks'].forEach(function (k) { (j[k] || []).forEach(function (x) { rows.push({ kind: k, x: x }); }); });
                 empty.hidden = rows.length > 0;
@@ -146,13 +174,17 @@
                     var st = document.createElement('span'); st.className = 'ml-row-state' + (r.x.state === 'active' ? ' is-on' : ''); st.textContent = STATE[r.x.state] || r.x.state || '';
                     var meta = document.createElement('span'); meta.className = 'ml-row-meta';
                     var n = r.x.counts && typeof r.x.counts.messages === 'number' ? r.x.counts.messages : 0;
-                    meta.textContent = KIND[r.kind] + (r.x.purpose ? ' · ' + r.x.purpose : '') + ' · ' + n + (n === 1 ? ' message' : ' messages');
+                    // A burner says when it runs out (or ran out): the time on this device's clock.
+                    var end = r.kind === 'burners' && r.x.burner && r.x.burner.expires_at ? when(r.x.burner.expires_at) : '';
+                    var ends = !end ? '' : r.x.state === 'active' ? ' · expires ' + end : r.x.state === 'expired' ? ' · expired ' + end : '';
+                    meta.textContent = KIND[r.kind] + (r.x.purpose ? ' · ' + r.x.purpose : '') + ' · ' + n + (n === 1 ? ' message' : ' messages') + ends;
                     li.appendChild(a); li.appendChild(st); li.appendChild(meta);
                     list.appendChild(li);
                 });
             })
             .catch(function () {});
     }
+    refreshMine = function () { ask(true); };
     // mail.js runs before navbar.js (both deferred, in that order), so the navbar's answer always arrives after this.
     document.addEventListener('openvibe-navbar-auth', function (e) { if (e.detail && e.detail.user) ask(); });
     if (/(?:^|;\s*)ov_token=[^;]/.test(document.cookie || '')) ask();

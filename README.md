@@ -110,6 +110,9 @@ item carries the Contracts resource (`mask`, `burner`, `agent_inbox`) exactly, b
 `purpose`, `state`, a mask's `expires_at`, and `counts.messages` (the messages the service has already seen for that
 address), plus totals under `counts`. No subject, sender, body or code is in it. A mask made with `expires_days` turns itself off when the date
 arrives; the purge job disables the due rows and the directory stops resolving them.
+On the page, each burner in "Your addresses" shows the time it expires (or expired), an address made there joins
+the list at once, and a person at the live-burner limit (409 `mail.burner_limit`) is told how many they have and when
+the first one expires, not the server's error text.
 
 ## Events
 
