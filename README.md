@@ -234,7 +234,7 @@ AGPL-3.0-only, matching Stalwart Community. OpenVibe.Mail ships configuration an
 Stalwart.
 
 <!-- versions:start -->
-- openvibe-contracts: v0.487.0
+- openvibe-contracts: v0.488.0
 - openvibe-sdk: v0.237.0
 - openvibe-shared: v4.490.0
 <!-- versions:end -->
