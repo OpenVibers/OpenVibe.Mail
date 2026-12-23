@@ -29,6 +29,20 @@ async function countLiveBurners(t, ownerSubject) {
 }
 
 /**
+ * The expiry times of the person's live burners (the ones countLiveBurners counts), soonest first. The limit check
+ * reads this one list, so the count it decides on and the times a 409 names come from the same read.
+ */
+async function liveBurnerExpiries(t, ownerSubject) {
+    const rows = await t.many(sql`
+        SELECT expires_at FROM mail_burners
+         WHERE owner_subject = ${ownerSubject}
+           AND expires_at > now()
+           AND (NOT first_message_only OR first_message_at IS NULL)
+         ORDER BY expires_at ASC, id ASC`);
+    return rows.map((r) => (r.expires_at instanceof Date ? r.expires_at.toISOString() : new Date(r.expires_at).toISOString()));
+}
+
+/**
  * Serialize the anonymous-burner cap. A count alone is a soft cap: two requests can both read 1999 and both insert.
  * This row lock is held until the transaction commits, so the count and the insert that follows it are one decision.
  */
@@ -91,4 +105,4 @@ async function staleCounters(t, { windowMs = HOUR_MS } = {}) {
          WHERE window_started_at < now() - (${windowMs} * interval '1 millisecond')`);
 }
 
-module.exports = { HOUR_MS, countMasks, countLiveBurners, countLiveAnonBurners, lockAnonBurners, bump, burnersLeft, staleCounters };
+module.exports = { HOUR_MS, countMasks, countLiveBurners, liveBurnerExpiries, countLiveAnonBurners, lockAnonBurners, bump, burnersLeft, staleCounters };

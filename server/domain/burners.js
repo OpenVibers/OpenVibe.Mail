@@ -19,7 +19,7 @@ const { sql } = require('openvibe-sdk/db');
 const { ids } = require('openvibe-contracts');
 const { burnerAddress } = require('./addresses');
 const { ensureOwnerMailbox } = require('./mailboxes');
-const { countLiveBurners, countLiveAnonBurners, lockAnonBurners, bump } = require('./limits');
+const { liveBurnerExpiries, countLiveAnonBurners, lockAnonBurners, bump } = require('./limits');
 const { summary, observe } = require('./messages');
 const { extractCode } = require('../stalwart/code');
 
@@ -58,6 +58,23 @@ function expiryMs(name) {
 }
 
 /**
+ * What a 409 mail.burner_limit says beside its code, so an app or agent can tell the person without reading the list:
+ * the `limit`, how many are `live`, when the first live one expires (`first_expires_at`), and `room_at`, the time
+ * after which another can be made by expiry alone (the first expiry, or a later one when the limit was lowered below
+ * what the person has). A first-message-only burner that takes its message frees room sooner. With no live burner
+ * (a limit of 0) both times are null.
+ */
+function limitFacts(expiries, limit) {
+    const over = expiries.length - Math.max(limit, 0);
+    return {
+        limit,
+        live: expiries.length,
+        first_expires_at: expiries[0] || null,
+        room_at: over >= 0 ? (expiries[over] || null) : null,
+    };
+}
+
+/**
  * Make a burner.
  *
  * `owner` is the person, or null for a burner made without an account. `ip` is the address the request came from;
@@ -85,11 +102,13 @@ async function createBurner({
     return db.tx(async (t) => {
         if (owner) {
             await ensureOwnerMailbox(t, { ownerSubject: owner, baseDomain: config.addresses.base });
-            const used = await countLiveBurners(t, owner);
-            if (used >= config.limits.maxLiveBurners) {
-                const err = new Error(`a person may have ${config.limits.maxLiveBurners} burners alive at once`);
+            const expiries = await liveBurnerExpiries(t, owner);
+            const limit = config.limits.maxLiveBurners;
+            if (expiries.length >= limit) {
+                const err = new Error(`a person may have ${limit} burners alive at once`);
                 err.code = 'mail.burner_limit';
                 err.status = 409;
+                err.extra = limitFacts(expiries, limit);
                 throw err;
             }
         } else {

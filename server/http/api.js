@@ -261,6 +261,9 @@ function createApi({ db, config, stalwart, events, principal, log = console, smt
             });
             return res.status(201).json({ burner, token });
         } catch (err) {
+            if (err && err.status && err.code === 'mail.burner_limit' && err.extra) {
+                return http.sendProblem(res, err.status, err.code, { detail: err.message, ctx: req.ov, extra: err.extra });
+            }
             if (err && err.status) return fail(req, res, err.status, err.code || 'mail.error', err.message);
             throw err;
         }

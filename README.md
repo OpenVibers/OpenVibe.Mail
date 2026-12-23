@@ -211,7 +211,10 @@ docs/              INSTALL.md and DNS.md
 
 ## Limits
 
-A person has 20 masks and 5 live burners. A 10-minute (account-less) burner is capped at 10 per IP per hour and at
+A person has 20 masks and 5 live burners. Past that, `POST /burners` answers 409 `mail.burner_limit` with `limit`,
+`live`, `first_expires_at` (when the first live burner expires) and `room_at` (when another can be made by expiry
+alone; later than `first_expires_at` only if the limit was lowered below what the person has), so an app or agent can
+say it without reading the list. A 10-minute (account-less) burner is capped at 10 per IP per hour and at
 2,000 live anonymous burners globally; past the global cap the API answers 503 `mail.burner_capacity`. The counters
 live in PostgreSQL, so a restart does not hand out a fresh allowance.
 
