@@ -674,6 +674,40 @@ test('receipt status distinguishes unknown and refusal', async (t) => {
     }
 });
 
+test('a managed-SMTP failure before the message text is refused, not unconfirmed, and its key sends on the retry', async (t) => {
+    // The managed relay remaps the SMTP client's answer; a connect or RCPT drop ({ code: 0, written: false }) sent
+    // nothing, so it must keep the key open instead of burning it as uncertain.
+    const NOT_WRITTEN = { ok: false, code: 0, reason: 'the mail server closed the connection', written: false };
+    const answers = [NOT_WRITTEN, OK];
+    const sent = [];
+    const smtp = { async sendMessage(route, message) { sent.push({ route, message }); return answers.shift() || OK; } };
+    const s = await boot({ smtp, env: { MAIL_OUTBOUND: 'on', MAIL_PROVIDER_KEK: 'test-only-key' } });
+    const realTxt = dnsPromises.resolveTxt;
+    dnsPromises.resolveTxt = async (host) => (host === 'selector._domainkey.openvibe.email' ? [['v=DKIM1; k=rsa; p=test']] : []);
+    t.after(async () => { dnsPromises.resolveTxt = realTxt; await s.close(); });
+    await seedManaged(s);
+    const { alice, helper, letter } = await replyFixture(s, 'dana@example.net');
+
+    const refused = await keyedReply(s, alice, letter, 'reply:managed:early');
+    assert.deepStrictEqual([refused.status, refused.body.sent, refused.body.code], [502, false, 'mail.reply.refused'], refused.text);
+    assert.strictEqual(sent.length, 1);
+    assert.strictEqual(sent[0].route.providerId, 'smtp_main', 'the managed provider was tried');
+    const row = await s.db.maybe('SELECT sent, uncertain FROM mail_sent_mail WHERE inbox_id = $1', [helper.id]);
+    assert.deepStrictEqual([row.sent, row.uncertain], [false, false], 'the key stays open');
+
+    const retried = await keyedReply(s, alice, letter, 'reply:managed:early');
+    assert.deepStrictEqual([retried.status, retried.body.sent], [200, true], retried.text);
+    assert.strictEqual(sent.length, 2, 'the retry sent the reply once the provider recovered');
+
+    // The remap itself, for every other caller of the managed relay (person mail, forwarding): not written is a
+    // certain failure; a code-0 answer that does not say so stays uncertain.
+    for (const [outcome, uncertain] of [[NOT_WRITTEN, false], [{ ...NOT_WRITTEN, written: true }, true], [LOST_ACK, true]]) {
+        const result = await providers.sendWithFailover({ db: s.db, config: s.config, from: 'helper@openvibe.email', to: 'dana@example.net', message: 'hello',
+            smtp: { sendMessage: async () => outcome }, lookupTxt: MANAGED_LOOKUPS.txt, lookupMx: MANAGED_LOOKUPS.mx });
+        assert.deepStrictEqual([result.ok, result.uncertain], [false, uncertain], JSON.stringify(outcome));
+    }
+});
+
 test('a managed reply checks the sending domain with the real resolvers when no test hook is passed', async (t) => {
     const smtp = fakeSmtp();
     const s = await boot({ smtp, env: { MAIL_OUTBOUND: 'on', MAIL_PROVIDER_KEK: 'test-only-key' } });

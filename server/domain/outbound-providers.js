@@ -236,7 +236,9 @@ async function sendWithFailover({ db, config, from, to, message, kind = 'person'
         let result = route.adapter === 'smtp'
             ? await (smtp || require('../stalwart/smtp')).sendMessage(route, { from, to, message })
             : await adapters.send({ route, from, to, message, fetchImpl });
-        if (route.adapter === 'smtp' && result && !result.ok) result = { ...result, transient: Number(result.code) >= 400 && Number(result.code) < 500, uncertain: !Number(result.code) };
+        // A code-0 SMTP failure may be a lost acknowledgment (uncertain) unless the client says the message text was
+        // never written (connect/RCPT drop): then nothing went out and the failure is certain.
+        if (route.adapter === 'smtp' && result && !result.ok) result = { ...result, transient: Number(result.code) >= 400 && Number(result.code) < 500, uncertain: !Number(result.code) && result.written !== false };
         const spend = route.reservation && route.reservation.free ? 0 : Number(route.price_per_thousand || 0) / 1000;
         await recordOutcome({ db, providerId: route.providerId, to, ok: Boolean(result && result.ok), transient: Boolean(result && result.transient), spend, now });
         if (result && result.ok) return { ...result, route };
