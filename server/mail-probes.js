@@ -19,10 +19,10 @@
 const { sesGetAuthorization } = require('./domain/provider-adapters');
 
 /** The provider's answer as JSON, or a throw with the provider's own words. */
-async function json(fetchImpl, url, headers) {
+async function json(fetchImpl, url, headers, timeoutMs = 15000) {
     let response;
     try {
-        response = await fetchImpl(url, { headers, signal: AbortSignal.timeout(15000) });
+        response = await fetchImpl(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
     } catch (err) {
         throw new Error('the connection to the provider ended before its answer came');
     }
@@ -161,4 +161,38 @@ async function sesDomain(creds, domain, { fetchImpl }) {
     };
 }
 
-module.exports = { PROBES, sesDomain, json, basic };
+/**
+ * A provider's own daily sending quota, read only (plan new 332: Setup's Email limits card shows it beside Network's
+ * limits). Amazon SES says it in GetAccount (GET /v2/email/account, signed like the sender):
+ * https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_GetAccount.html . Max24HourSend -1 means no limit.
+ *
+ * An answer without a usable number throws, so a broken or changed answer is never read as "no limit" or 0.
+ */
+const QUOTA_TIMEOUT_MS = 5000;   // under the 8 s Network's Setup proxy waits, so a slow provider is a line, not a lost card
+
+async function sesQuota(creds, { fetchImpl }) {
+    const path = '/v2/email/account';
+    const signed = sesGetAuthorization({ accessKeyId: creds.accessKeyId, secretAccessKey: creds.secretAccessKey, region: creds.region }, path);
+    const data = await json(fetchImpl, `https://${signed.host}${path}`, { host: signed.host, 'x-amz-date': signed.date, authorization: signed.authorization }, QUOTA_TIMEOUT_MS);
+    const quota = data && data.SendQuota;
+    const count = (value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null);
+    const max = quota ? quota.Max24HourSend : undefined;
+    const unlimited = max === -1;
+    if (!quota || (!unlimited && count(max) === null)) throw new Error('Amazon SES answered without a 24-hour send limit');
+    const flag = (value) => (typeof value === 'boolean' ? value : null);
+    const production = flag(data.ProductionAccessEnabled);
+    return {
+        daily_limit: unlimited ? null : max,
+        unlimited,
+        sent_last_24h: count(quota.SentLast24Hours),
+        per_second: count(quota.MaxSendRate),
+        sandbox: production === null ? null : !production,
+        sending_enabled: flag(data.SendingEnabled),
+        enforcement: typeof data.EnforcementStatus === 'string' ? data.EnforcementStatus.slice(0, 40) : null,
+    };
+}
+
+/** The providers whose own daily quota Mail can read; the others say they do not report one. */
+const QUOTAS = { ses: sesQuota };
+
+module.exports = { PROBES, QUOTAS, sesDomain, json, basic };
