@@ -95,6 +95,21 @@ test('-1 is no limit; a sandbox account says so; an answer without a number is a
     assert.strictEqual(ses.message, 'Could not read the limit: The security token [redacted] is not valid');
 });
 
+test('an account Amazon SES has paused is not shown as a full allowance, in Setup and in the provider rows', async () => {
+    const url = 'https://email.eu-west-1.amazonaws.com/v2/email/account';
+    const paused = { SendQuota: { Max24HourSend: 50000, MaxSendRate: 14, SentLast24Hours: 3 }, ProductionAccessEnabled: true, SendingEnabled: false, EnforcementStatus: 'SHUTDOWN' };
+    const { db, settings, set } = await make({ answers: { [url]: { body: paused } } });
+    await set({ ses_region: 'eu-west-1' }, { ses_access_key_id: 'AKIA-quota-sentinel', ses_secret_access_key: 'wJalr-quota-sentinel' });
+    await outboundProviders.save({ db, config: CONFIG, input: { id: 'ses_main', adapter: 'ses', name: 'SES main', settings: { region: 'eu-west-1' },
+        password: JSON.stringify({ accessKeyId: 'AKIA-row-sentinel', secretAccessKey: 'row-secret-sentinel' }) } });
+    const rows = byKey(await settings.quotas());
+    for (const [key, name] of [['setup/ses', 'Amazon SES'], ['outbound/ses_main', 'SES main']]) {
+        const entry = rows[key];
+        assert.deepStrictEqual([entry.state, entry.sending_enabled, entry.enforcement], ['reported', false, 'SHUTDOWN'], key);
+        assert.strictEqual(entry.message, `${name} says: sending is paused (SHUTDOWN), so nothing can be sent now. When it is on again: at most 50000 emails in 24 hours. 3 sent in the last 24 hours.`, key);
+    }
+});
+
 test('a provider that does not answer in 5 seconds is a failed line, and the rest still answer', async () => {
     const url = 'https://email.eu-west-1.amazonaws.com/v2/email/account';
     const answers = { [url]: (options) => new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason))) };

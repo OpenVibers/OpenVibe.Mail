@@ -204,7 +204,12 @@ function createSettings({ db, config = {}, env = process.env, log = console, fet
             const quota = await read(creds, { fetchImpl });
             const sent = quota.sent_last_24h === null ? '' : ` ${quota.sent_last_24h} sent in the last 24 hours.`;
             const limit = quota.unlimited ? 'no daily limit.' : `at most ${quota.daily_limit} emails in 24 hours.`;
-            return { ...base, state: 'reported', ...quota, message: `${base.name} says: ${limit}${sent}` };
+            // A paused account sends nothing, whatever its limit: the line says so first, so a paused 50000 is not
+            // shown as 50000 emails that can go out today.
+            const paused = quota.sending_enabled === false
+                ? `sending is paused${quota.enforcement ? ` (${quota.enforcement})` : ''}, so nothing can be sent now. When it is on again: `
+                : '';
+            return { ...base, state: 'reported', ...quota, message: `${base.name} says: ${paused}${limit}${sent}` };
         } catch (err) {
             return { ...base, state: 'failed', message: `Could not read the limit: ${safeWords(err, secrets)}` };
         }

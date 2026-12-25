@@ -148,7 +148,7 @@ whether the switch is on, so the approval card can say so itself.
 `GET /internal/config/mail.sending/quotas` (Network's Setup proxy, `mail.config.manage`) reports each sending
 provider's own daily quota, read only: Amazon SES's 24-hour send limit from its GetAccount answer, for the keys in
 Setup and for the providers Mail sends through. A provider Mail cannot ask is `not_reported`; a read that fails is
-`failed`, never 0 or no limit. Nothing is written, enabled or sent.
+`failed`, never 0 or no limit. An account SES has paused says so before its limit. Nothing is written, enabled or sent.
 
 ## Contracts
 
