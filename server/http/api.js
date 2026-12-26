@@ -52,6 +52,14 @@ function createApi({ db, config, stalwart, events, principal, log = console, smt
         return principal.subjectOf(req.principal);
     }
 
+    /** Whether the caller may read the person's burner list: the rule GET /burners applies (requirePerson(read)). */
+    function mayReadBurners(req) {
+        const p = req.principal || {};
+        if (p.kind === 'user') return true;
+        return p.kind === 'app' && Boolean(p.subject) && Array.isArray(p.capabilities)
+            && p.capabilities.includes(principal.CAPABILITIES.read);
+    }
+
     /** The burner's secret, when the caller brought one. */
     function burnerTokenOf(req) {
         const header = req.get('x-mail-burner-token');
@@ -262,7 +270,11 @@ function createApi({ db, config, stalwart, events, principal, log = console, smt
             return res.status(201).json({ burner, token });
         } catch (err) {
             if (err && err.code === 'mail.burner_limit' && Number.isInteger(err.limit)) {
-                return http.sendProblem(res, err.status, err.code, { detail: err.message, ctx: req.ov, extra: { limit: err.limit } });
+                // The limit goes to every caller (the page tells "at the limit" from "one has just freed up"). The
+                // count and expiry times are what GET /burners shows: only a caller that may read that list gets
+                // them (the Companion's mask-only token and an app without mail.messages.read get the limit alone).
+                const extra = err.extra && mayReadBurners(req) ? err.extra : { limit: err.limit };
+                return http.sendProblem(res, err.status, err.code, { detail: err.message, ctx: req.ov, extra });
             }
             if (err && err.status) return fail(req, res, err.status, err.code || 'mail.error', err.message);
             throw err;

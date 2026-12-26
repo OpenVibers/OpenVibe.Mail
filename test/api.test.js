@@ -147,6 +147,102 @@ test('a person has five burners alive at once', async (t) => {
     assert.strictEqual(over.body.limit, 5);
 });
 
+test('the burner limit answer names the limit and when the first live burner expires', async (t) => {
+    const s = await boot();
+    t.after(() => s.close());
+    const { sql } = require('openvibe-sdk/db');
+    const alice = s.network.addUser('alice');
+    const bob = s.network.addUser('bob');
+    const make = (who, json) => s.post('/api/v1/burners', { as: who, json });
+
+    // Not counted and not named: one that has expired, one that has taken its only message, and another person's.
+    const gone = await make(alice, { expires: '10m' });
+    await s.db.exec(sql`UPDATE mail_burners SET expires_at = now() - interval '1 second' WHERE id = ${gone.body.burner.id}`);
+    const used = await make(alice, { expires: '10m', first_message_only: true });
+    await s.db.exec(sql`UPDATE mail_burners SET first_message_at = now() WHERE id = ${used.body.burner.id}`);
+    assert.strictEqual((await make(bob, { expires: '10m' })).status, 201);
+
+    const made = [];
+    for (const expires of ['7d', '1d', '1h', '1d', '7d']) {
+        const r = await make(alice, { expires });
+        assert.strictEqual(r.status, 201);
+        made.push(r.body.burner);
+    }
+    const soonest = made[2].expires_at;
+
+    const over = await make(alice, { expires: '1h' });
+    assert.strictEqual(over.status, 409);
+    assert.strictEqual(over.body.code, 'mail.burner_limit');
+    assert.strictEqual(over.body.status, 409);
+    assert.strictEqual(over.body.limit, 5);
+    assert.strictEqual(over.body.live, 5);
+    assert.strictEqual(over.body.first_expires_at, soonest);
+    assert.strictEqual(over.body.room_at, soonest);
+
+    // The clock moves past the first expiry: there is room for one, and the next answer names the next expiry.
+    await s.db.exec(sql`UPDATE mail_burners SET expires_at = now() - interval '1 second' WHERE id = ${made[2].id}`);
+    const next = await make(alice, { expires: '7d' });
+    assert.strictEqual(next.status, 201);
+    const again = await make(alice, { expires: '1h' });
+    assert.strictEqual(again.status, 409);
+    const nextSoonest = [made[1].expires_at, made[3].expires_at].sort()[0];
+    assert.strictEqual(again.body.first_expires_at, nextSoonest);
+    assert.strictEqual(again.body.room_at, nextSoonest);
+
+    // The limit lowered below what she has (5 live, limit 3): room comes only after three have expired.
+    s.config.limits.maxLiveBurners = 3;
+    const lowered = await make(alice, { expires: '1h' });
+    assert.strictEqual(lowered.status, 409);
+    assert.strictEqual(lowered.body.limit, 3);
+    assert.strictEqual(lowered.body.live, 5);
+    assert.strictEqual(lowered.body.first_expires_at, nextSoonest);
+    const live = [made[0], made[1], made[3], made[4], next.body.burner].map((b) => b.expires_at).sort();
+    assert.strictEqual(lowered.body.room_at, live[2]);
+
+    // A limit of 0: nothing live, no time to name.
+    s.config.limits.maxLiveBurners = 0;
+    const carol = s.network.addUser('carol');
+    const none = await make(carol, { expires: '1h' });
+    assert.strictEqual(none.status, 409);
+    assert.strictEqual(none.body.limit, 0);
+    assert.strictEqual(none.body.live, 0);
+    assert.strictEqual(none.body.first_expires_at, null);
+    assert.strictEqual(none.body.room_at, null);
+});
+
+test('the burner limit answer names the times only to a caller that may read the burner list', async (t) => {
+    const s = await boot();
+    t.after(() => s.close());
+    const alice = s.network.addUser('alice');
+    for (let i = 0; i < 5; i++) {
+        assert.strictEqual((await s.post('/api/v1/burners', { as: alice, json: { expires: '1h' } })).status, 201);
+    }
+    const now = Math.floor(Date.now() / 1000);
+    const app = (cap, jti) => s.network.signJwt({ iss: s.network.url, sub: 'svc:mail-test', actor_type: 'service',
+        aud: ['openvibe.mail'], cap, on_behalf_of: alice.subject, iat: now, exp: now + 300, jti });
+    const facts = ['live', 'first_expires_at', 'room_at'];
+
+    // The Companion's mask-only token and an app that may write but not read: GET /burners is closed to them, so
+    // the 409 does not tell them how many burners the person has or when they expire.
+    for (const bearer of [s.network.dockToken(alice), app(['mail.addresses.write'], 'burner-limit-write')]) {
+        assert.strictEqual((await s.get('/api/v1/burners', { bearer })).status, 403);
+        const over = await s.post('/api/v1/burners', { bearer, json: { expires: '1h' } });
+        assert.strictEqual(over.status, 409);
+        assert.strictEqual(over.body.code, 'mail.burner_limit');
+        // The limit itself is the service's setting and goes to every caller (main's rule for the page).
+        assert.strictEqual(over.body.limit, 5);
+        for (const key of facts) assert.ok(!(key in over.body), `${key} is not named to a caller that cannot read the list`);
+    }
+
+    // An app that may read the list is told what the list would show.
+    const reader = app(['mail.addresses.write', 'mail.messages.read'], 'burner-limit-read');
+    assert.strictEqual((await s.get('/api/v1/burners', { bearer: reader })).status, 200);
+    const told = await s.post('/api/v1/burners', { bearer: reader, json: { expires: '1h' } });
+    assert.strictEqual(told.status, 409);
+    assert.strictEqual(told.body.live, 5);
+    assert.ok(told.body.first_expires_at);
+});
+
 test('the code endpoint gives the code that arrived', async (t) => {
     const s = await boot();
     t.after(() => s.close());
