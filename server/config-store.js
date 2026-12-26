@@ -24,7 +24,8 @@ const {
     SENDING_PROVIDERS, RECEIVING_PROVIDERS, DNS_PROVIDER,
     ALL_FIELDS, SECRET_KEYS, fieldsOf,
 } = require('./mail-providers');
-const { PROBES, sesDomain } = require('./mail-probes');
+const { PROBES, QUOTAS, sesDomain } = require('./mail-probes');
+const outboundProviders = require('./domain/outbound-providers');
 const { checkDomain } = require('./dns-check');
 
 const SERVICE = 'mail';
@@ -193,6 +194,67 @@ function createSettings({ db, config = {}, env = process.env, log = console, fet
         }
     }
 
+    /**
+     * One provider's own daily quota, read only, as one entry. A provider Mail cannot ask says so; a read that fails
+     * is 'failed' with the provider's words (no key in them), never a limit of 0 or no limit at all.
+     */
+    async function quotaOf(base, read, creds, secrets) {
+        if (!read) return { ...base, state: 'not_reported', message: `${base.name} does not tell Mail a daily limit.` };
+        try {
+            const quota = await read(creds, { fetchImpl });
+            const sent = quota.sent_last_24h === null ? '' : ` ${quota.sent_last_24h} sent in the last 24 hours.`;
+            const limit = quota.unlimited ? 'no daily limit.' : `at most ${quota.daily_limit} emails in 24 hours.`;
+            // A paused account sends nothing, whatever its limit: the line says so first, so a paused 50000 is not
+            // shown as 50000 emails that can go out today.
+            const paused = quota.sending_enabled === false
+                ? `sending is paused${quota.enforcement ? ` (${quota.enforcement})` : ''}, so nothing can be sent now. When it is on again: `
+                : '';
+            return { ...base, state: 'reported', ...quota, message: `${base.name} says: ${paused}${limit}${sent}` };
+        } catch (err) {
+            return { ...base, state: 'failed', message: `Could not read the limit: ${safeWords(err, secrets)}` };
+        }
+    }
+
+    /**
+     * Every sending provider's own daily quota, read only, for Setup's Email limits card: the keys in Setup
+     * (source 'setup') and the providers Mail sends through (source 'outbound', the owner's provider panel). Nothing is
+     * written, enabled or sent.
+     */
+    async function quotas() {
+        const setup = SENDING_PROVIDERS.map((provider) => {
+            const base = { source: 'setup', id: provider.id, name: provider.name };
+            const creds = credsOf(provider);
+            if (provider.keys.some((key) => key.required && !creds[key.local])) return { ...base, state: 'not_set_up', message: `${provider.name} is not set up.` };
+            return quotaOf(base, QUOTAS[provider.id], creds, secretsOf(provider));
+        });
+        let rows;
+        try { rows = await outboundProviders.list(db); } catch (err) {
+            log.warn(`[config] the sending providers could not be read for their limits: ${String((err && err.message) || err).slice(0, 160)}`);
+            rows = null;
+        }
+        const outbound = (rows || []).map((row) => {
+            const adapter = row.adapter || 'smtp';
+            const base = { source: 'outbound', id: row.id, name: row.name, adapter, enabled: row.enabled === true };
+            if (!row.credential_ciphertext) return { ...base, state: 'not_set_up', message: `${row.name} has no key saved.` };
+            const read = QUOTAS[adapter];
+            if (!read) return quotaOf(base, null);
+            let saved;
+            try { saved = JSON.parse(outboundProviders.open(row, outboundProviders.keyFrom(config))); } catch {
+                return { ...base, state: 'failed', message: 'Could not read the limit: the saved key could not be opened.' };
+            }
+            const creds = { accessKeyId: saved && saved.accessKeyId, secretAccessKey: saved && saved.secretAccessKey, region: (saved && saved.region) || (row.settings && row.settings.region) };
+            if (!creds.accessKeyId || !creds.secretAccessKey || !creds.region) return { ...base, state: 'failed', message: 'Could not read the limit: the saved key is missing a part.' };
+            return quotaOf(base, read, creds, [creds.accessKeyId, creds.secretAccessKey]);
+        });
+        return {
+            read_only: true,
+            outbound_enabled: Boolean(config.outbound && config.outbound.enabled),
+            providers: await Promise.all([...setup, ...outbound]),
+            // false when the list itself failed: the card says it could not be read, not that there are none
+            outbound_read: rows !== null,
+        };
+    }
+
     /** The test of any field of these namespaces. */
     async function test(namespace, key) {
         if (namespace === DNS_NAMESPACE) return key === 'dns_check_domain' ? await testDns() : { ok: false, message: 'That setting has no test.' };
@@ -230,6 +292,16 @@ function createSettings({ db, config = {}, env = process.env, log = console, fet
                 return res.status(200).json({ ok: false, message: 'failed — the test did not finish. The service log has the reason.' });
             }
         });
+        // Each sending provider's own daily quota, read only (plan new 332). Before the store's dispatcher, like the test.
+        app.get(`${BASE_PATH}/${SENDING_NAMESPACE}/quotas`, guard, async (req, res) => {
+            res.set('Cache-Control', 'no-store');
+            try {
+                return res.status(200).json(await quotas());
+            } catch (err) {
+                appLog.warn(`[config] the sending limits could not be read: ${String((err && err.message) || err).slice(0, 160)}`);
+                return res.status(503).json({ code: 'mail.quotas_unavailable', error: 'the sending limits could not be read' });
+            }
+        });
         app.use(routes.handle);
         return routes;
     }
@@ -238,7 +310,7 @@ function createSettings({ db, config = {}, env = process.env, log = console, fet
         service: SERVICE,
         namespaces: NAMESPACES,
         sendingSchema: SENDING_SCHEMA, receivingSchema: RECEIVING_SCHEMA, dnsSchema: DNS_SCHEMA,
-        ready, values, credsOf, test, testProvider, testDns, mount, stores,
+        ready, values, credsOf, test, testProvider, testDns, quotas, mount, stores,
     };
 }
 
