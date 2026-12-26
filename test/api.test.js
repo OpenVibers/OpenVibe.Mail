@@ -143,6 +143,8 @@ test('a person has five burners alive at once', async (t) => {
     const over = await s.post('/api/v1/burners', { as: alice, json: { expires: '1h' } });
     assert.strictEqual(over.status, 409);
     assert.strictEqual(over.body.code, 'mail.burner_limit');
+    // The limit it was counted against, so the page can tell "at the limit" from "one has just freed up".
+    assert.strictEqual(over.body.limit, 5);
 });
 
 test('the code endpoint gives the code that arrived', async (t) => {

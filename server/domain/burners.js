@@ -90,6 +90,9 @@ async function createBurner({
                 const err = new Error(`a person may have ${config.limits.maxLiveBurners} burners alive at once`);
                 err.code = 'mail.burner_limit';
                 err.status = 409;
+                // The limit this count was held against, so the page can tell "at the limit" from "one has just
+                // freed up" when it reads the list again after this answer.
+                err.limit = config.limits.maxLiveBurners;
                 throw err;
             }
         } else {
