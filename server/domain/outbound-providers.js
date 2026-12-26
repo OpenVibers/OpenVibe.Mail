@@ -232,18 +232,20 @@ async function sendWithFailover({ db, config, from, to, message, kind = 'person'
     for (let attempt = 0; attempt < max; attempt += 1) {
         const route = await choose({ db, config, now, fromDomain: domain(from), toDomain: domain(to), toAddress: to, kind, exclude: excluded, fetchImpl, lookupTxt, lookupMx });
         if (route && route.suppressed) return { ok: false, suppressed: true, code: 550, reason: 'This address is suppressed after a hard bounce or complaint.' };
-        if (!route) return { ok: false, code: 0, reason: 'No enabled provider can send from this verified domain within its free allowance, rate limit, and monthly budget.' };
+        if (!route) return { ok: false, code: 0, uncertain: false, reason: 'No enabled provider can send from this verified domain within its free allowance, rate limit, and monthly budget.' };
         let result = route.adapter === 'smtp'
             ? await (smtp || require('../stalwart/smtp')).sendMessage(route, { from, to, message })
             : await adapters.send({ route, from, to, message, fetchImpl });
-        if (route.adapter === 'smtp' && result && !result.ok) result = { ...result, transient: Number(result.code) >= 400 && Number(result.code) < 500, uncertain: !Number(result.code) };
+        // A code-0 SMTP failure may be a lost acknowledgment (uncertain) unless the client says the message text was
+        // never written (connect/RCPT drop): then nothing went out and the failure is certain.
+        if (route.adapter === 'smtp' && result && !result.ok) result = { ...result, transient: Number(result.code) >= 400 && Number(result.code) < 500, uncertain: !Number(result.code) && result.written !== false };
         const spend = route.reservation && route.reservation.free ? 0 : Number(route.price_per_thousand || 0) / 1000;
         await recordOutcome({ db, providerId: route.providerId, to, ok: Boolean(result && result.ok), transient: Boolean(result && result.transient), spend, now });
         if (result && result.ok) return { ...result, route };
         if (!result || !result.transient || result.uncertain) return { ...(result || {}), ok: false, route };
         excluded.push(route.providerId);
     }
-    return { ok: false, code: 0, reason: 'Every eligible provider temporarily refused this message.', transient: true };
+    return { ok: false, code: 0, reason: 'Every eligible provider temporarily refused this message.', transient: true, uncertain: false };
 }
 
 module.exports = { validate, list, save, remove, choose, sendWithFailover, recordOutcome, isSuppressed, publicProvider, keyFrom, seal, open };
