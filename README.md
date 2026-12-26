@@ -110,6 +110,10 @@ item carries the Contracts resource (`mask`, `burner`, `agent_inbox`) exactly, b
 `purpose`, `state`, a mask's `expires_at`, and `counts.messages` (the messages the service has already seen for that
 address), plus totals under `counts`. No subject, sender, body or code is in it. A mask made with `expires_days` turns itself off when the date
 arrives; the purge job disables the due rows and the directory stops resolving them.
+On the page, each burner in "Your addresses" shows the time it expires (or expired), an address made there joins
+the list at once, and a person at the live-burner limit (409 `mail.burner_limit`) is told how many they have and when
+the first one expires, not the server's error text. The 409 carries the `limit` it was counted against, so when one
+of their burners stops taking mail before the page reads the list again, the page says there is room now.
 
 ## Events
 
@@ -215,7 +219,7 @@ A person has 20 masks and 5 live burners. Past that, `POST /burners` answers 409
 `live`, `first_expires_at` (when the first live burner expires) and `room_at` (when another can be made by expiry
 alone; later than `first_expires_at` only if the limit was lowered below what the person has), so an app or agent can
 say it without reading the list (only a caller that may read that list gets them; the Companion's mask-only token
-and an app without `mail.messages.read` get the bare 409). A 10-minute (account-less) burner is capped at 10 per IP
+and an app without `mail.messages.read` get `limit` alone). A 10-minute (account-less) burner is capped at 10 per IP
 per hour and at 2,000 live anonymous burners globally; past the global cap the API answers 503 `mail.burner_capacity`. The counters
 live in PostgreSQL, so a restart does not hand out a fresh allowance.
 
@@ -230,7 +234,7 @@ AGPL-3.0-only, matching Stalwart Community. OpenVibe.Mail ships configuration an
 Stalwart.
 
 <!-- versions:start -->
-- openvibe-contracts: v0.490.0
-- openvibe-sdk: v0.239.0
-- openvibe-shared: v4.495.0
+- openvibe-contracts: v0.501.0
+- openvibe-sdk: v0.248.0
+- openvibe-shared: v4.525.0
 <!-- versions:end -->

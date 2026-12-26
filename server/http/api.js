@@ -269,10 +269,12 @@ function createApi({ db, config, stalwart, events, principal, log = console, smt
             });
             return res.status(201).json({ burner, token });
         } catch (err) {
-            // The count and expiry times are what GET /burners shows: only a caller that may read that list gets
-            // them (the Companion's mask-only token and an app without mail.messages.read get the bare 409).
-            if (err && err.status && err.code === 'mail.burner_limit' && err.extra && mayReadBurners(req)) {
-                return http.sendProblem(res, err.status, err.code, { detail: err.message, ctx: req.ov, extra: err.extra });
+            if (err && err.code === 'mail.burner_limit' && Number.isInteger(err.limit)) {
+                // The limit goes to every caller (the page tells "at the limit" from "one has just freed up"). The
+                // count and expiry times are what GET /burners shows: only a caller that may read that list gets
+                // them (the Companion's mask-only token and an app without mail.messages.read get the limit alone).
+                const extra = err.extra && mayReadBurners(req) ? err.extra : { limit: err.limit };
+                return http.sendProblem(res, err.status, err.code, { detail: err.message, ctx: req.ov, extra });
             }
             if (err && err.status) return fail(req, res, err.status, err.code || 'mail.error', err.message);
             throw err;

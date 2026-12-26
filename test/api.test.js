@@ -143,6 +143,8 @@ test('a person has five burners alive at once', async (t) => {
     const over = await s.post('/api/v1/burners', { as: alice, json: { expires: '1h' } });
     assert.strictEqual(over.status, 409);
     assert.strictEqual(over.body.code, 'mail.burner_limit');
+    // The limit it was counted against, so the page can tell "at the limit" from "one has just freed up".
+    assert.strictEqual(over.body.limit, 5);
 });
 
 test('the burner limit answer names the limit and when the first live burner expires', async (t) => {
@@ -218,7 +220,7 @@ test('the burner limit answer names the times only to a caller that may read the
     const now = Math.floor(Date.now() / 1000);
     const app = (cap, jti) => s.network.signJwt({ iss: s.network.url, sub: 'svc:mail-test', actor_type: 'service',
         aud: ['openvibe.mail'], cap, on_behalf_of: alice.subject, iat: now, exp: now + 300, jti });
-    const facts = ['limit', 'live', 'first_expires_at', 'room_at'];
+    const facts = ['live', 'first_expires_at', 'room_at'];
 
     // The Companion's mask-only token and an app that may write but not read: GET /burners is closed to them, so
     // the 409 does not tell them how many burners the person has or when they expire.
@@ -227,6 +229,8 @@ test('the burner limit answer names the times only to a caller that may read the
         const over = await s.post('/api/v1/burners', { bearer, json: { expires: '1h' } });
         assert.strictEqual(over.status, 409);
         assert.strictEqual(over.body.code, 'mail.burner_limit');
+        // The limit itself is the service's setting and goes to every caller (main's rule for the page).
+        assert.strictEqual(over.body.limit, 5);
         for (const key of facts) assert.ok(!(key in over.body), `${key} is not named to a caller that cannot read the list`);
     }
 
