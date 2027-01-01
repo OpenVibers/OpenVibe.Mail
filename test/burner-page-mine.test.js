@@ -272,7 +272,8 @@ test('a kept signed-in address that this browser may no longer open is not calle
     const kept = { id: 'bnr_S', address: 's@burn1.openvibe.email', expires_at: '2026-12-22T10:08:00.000Z', token: null };
     const p = page({ kept, cookie: '' });
     assert.strictEqual(p.els.box.hidden, false, 'the kept address is shown');
-    p.answer(p.take((x) => x.url === '/api/v1/burners/bnr_S/code'), 404, { code: 'mail.not_found' });
+    p.answer(p.take((x) => x.url === '/api/v1/burners/bnr_S/code'), 404, { code: 'mail.not_found' },
+        { Date: 'Tue, 22 Dec 2026 10:01:00 GMT' });
     await flush();
     const said = p.els.problem.textContent;
     assert.strictEqual(p.els.box.hidden, true);
@@ -289,6 +290,20 @@ test('a kept signed-in address that this browser may no longer open is not calle
     guest.answer(guest.take((x) => x.url === '/api/v1/burners/bnr_S/code'), 404, { code: 'mail.not_found' });
     await flush();
     assert.match(guest.els.problem.textContent, /has expired/);
+});
+
+test('without a usable server date the unavailable-address notice does not guess from the device clock', async () => {
+    // The stand-in device is at 10:00. Expiry is at 10:08; the response has no usable server clock.
+    const kept = { id: 'bnr_N', address: 'n@burn1.openvibe.email', expires_at: '2026-12-22T10:08:00.000Z', token: null };
+    for (const headers of [{}, { Date: '' }, { Date: 'not a date' }]) {
+        const p = page({ kept });
+        p.answer(p.take((x) => x.url === '/api/v1/burners/bnr_N/code'), 404, { code: 'mail.not_found' }, headers);
+        await flush();
+        const said = p.els.problem.textContent;
+        assert.strictEqual(said, 'That address is no longer available here. It may have expired. If it is still active, its owner can find it under "Your addresses" once signed in.');
+        assert.strictEqual(p.els.box.hidden, true);
+        assert.strictEqual(p.store.has('ov_mail_burner'), false);
+    }
 });
 
 test('a kept signed-in address the server has expired and purged is called expired, even on a slow device clock', async () => {
@@ -311,6 +326,18 @@ test('a kept signed-in address the server has expired and purged is called expir
         { Date: 'Tue, 22 Dec 2026 10:01:00 GMT' });
     await flush();
     assert.match(other.els.problem.textContent, /not signed in here/);
+
+    // The existing one-second allowance for a whole-second Date header is unchanged.
+    for (const [date, expected] of [
+        ['Tue, 22 Dec 2026 10:07:58 GMT', /not signed in here/],
+        ['Tue, 22 Dec 2026 10:07:59 GMT', /has expired/],
+        ['Tue, 22 Dec 2026 10:08:00 GMT', /has expired/],
+    ]) {
+        const near = page({ kept });
+        near.answer(near.take((x) => x.url === '/api/v1/burners/bnr_P/code'), 404, { code: 'mail.not_found' }, { Date: date });
+        await flush();
+        assert.match(near.els.problem.textContent, expected);
+    }
 });
 
 test('a burner that stops taking mail between the 409 and the read after it is room now, not "the most"', async () => {
