@@ -118,8 +118,10 @@
                         // "Still has time" is the server's clock when it sent one: once the address has expired there
                         // the purge removes it and its own owner gets this 404, so a slow device clock must not turn
                         // that expiry into "another account's" (the header is whole seconds, hence the second added).
-                        var now = isNaN(res.date) ? Date.now() : res.date + 1000;
-                        if (!b.token && Date.parse(b.expires_at) > now) notHere();
+                        // With no usable server date, neither reason is established. Do not guess from the device clock.
+                        if (!b.token && isNaN(res.date)) {
+                            close('That address is no longer available here. It may have expired. If it is still active, its owner can find it under "Your addresses" once signed in.');
+                        } else if (!b.token && Date.parse(b.expires_at) > res.date + 1000) notHere();
                         else expire(false);
                     }
                 })
